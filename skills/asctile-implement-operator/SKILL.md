@@ -8,17 +8,12 @@ compatibility: Requires the installed pyasc package (`from asc.experimental impo
 
 ## Overview
 
-Implement consumes the complete `<session-temp>/pyasc/<run-id>/brief.md` and writes only the
-working `<session-temp>/pyasc/<run-id>/operator.py`. Implement never writes
-`test_operator.py` or any other workspace artifact, never publishes `operator.py` to user-output,
-and never writes user output directly. Design owns the brief; Verify independently owns the test,
-acceptance, and any later publication.
-
-The candidate contains selected kernels/helpers and one operator-facing `launch` boundary. The
-candidate contains no protocol-facing `main`, driver, oracle, input generator, measurement loop,
-or reporting protocol. Implement hands Verify a compile/smoke-probed candidate, not a final
-correctness or performance verdict. Verify owns acceptance and Deliver; Design owns structural
-choices.
+Implement is a logical role that consumes the complete session-temp brief and writes only working
+`operator.py`. It must **not create, edit, read, or run the authoritative `test_operator.py`**, any
+candidate-specific substitute, or another workspace artifact. It never publishes user output.
+Separate fresh contexts are an enforcement option; the mandatory boundary is that Implement and its
+diagnostics never supply or inspect Verify's oracle/test. Design owns the brief, independent Verify
+owns the test and acceptance, and the controlling publisher owns supported delivery.
 
 ## Entry Preconditions
 
@@ -33,24 +28,25 @@ Proceed only when the original task and a complete brief are available, includin
 - stable Implement-owned numerical items and any required early compile probes. Final values and
   probe outcomes may be open; structural fields may not be hollow.
 
-A missing, contradictory, or infeasible structural field goes back to
-`asctile-design-operator`; do not guess or emit a partial candidate. Return an ordinary
-contract-defect explanation without creating `operator.py` or `test_operator.py`. The user's
-configured installed-package environment must be available for required capability checks.
+A missing, contradictory, or infeasible structural field returns to the Design role; do not guess or
+emit a partial candidate. Return an ordinary contract-defect explanation without creating
+`operator.py` or `test_operator.py`. The user's configured installed-package environment must be
+available for required capability checks.
 
 ## Temp ownership and handoff
 
 The ordinary session workspace contains only Design-owned `brief.md`, Implement-owned
 `operator.py`, and Verify-owned `test_operator.py`. Implement edits only `operator.py`; the brief
-and test remain byte-identical during local implementation repair. Handoff is an ordinary stage
-call in the current session, with unresolved evidence stated in plain language. No persistent
-lifecycle, report, counter, handoff, or evidence file is created. Implement does not activate
-audit/performance extensions; explicitly selected evidence capabilities remain Verify-owned.
+and test remain byte-identical during local implementation repair. Implement-child returns its
+candidate and unresolved evidence to the controlling parent in plain language; it does not join a
+Design or Verify child session. No persistent lifecycle, report, counter, handoff, or evidence file
+is created. Implement does not activate audit/performance extensions; explicitly selected evidence
+capabilities remain Verify-owned.
 
-Implement never edits the Verify test and never creates a candidate-specific test, oracle, CLI,
-or publication artifact. Early compile/smoke probes are diagnostic only and use disposable
-sibling-temp locations with no persistent artifacts. Cache, captures, and other diagnostic output
-stay outside the three-file workspace and outside user output.
+Implement never creates, edits, reads, or runs the Verify test and never creates a
+candidate-specific test, oracle, CLI, or publication artifact. Early compile/smoke probes are
+diagnostic only and use disposable sibling-temp locations with no persistent artifacts. Cache,
+captures, and other diagnostic output stay outside the three-file workspace and outside user output.
 
 ## Route → References
 
@@ -92,22 +88,29 @@ def launch(
 - `inputs` contains brief-named runtime tensors/scalars plus Verify-driver-supplied `new_output`
   targets. The Verify driver owns guarded allocation.
 - The `variant` argument is required even for one variant. An unknown variant raises `ValueError`
-  before JIT launch and tensor access, and before positive-grid derivation.
+  before JIT launch and tensor access, and before positive-grid derivation. Verify checks this
+  with its own unknown-variant control; a missing or late `ValueError` is candidate failure.
 - The returned mapping contains exactly the declared semantic output set under the declared brief
   output names, with no missing or extra keys, including auxiliary, mutated, accumulated, and
   in-place outputs.
 - `launch` fills and returns the identical supplied `new_output` tensor under the same name and
-  never allocates a replacement. Mutated, accumulated, and in-place tensors are the existing
-  supplied tensors; returning only a new tensor while hiding a mutation is invalid.
+  never allocates a replacement. Verify supplies each target poison-filled, so every required
+  element must be written by every launch that runs its kernels; an element left unwritten after
+  such a launch is candidate failure.
+  Mutated, accumulated, and in-place tensors are the existing supplied tensors, restored by
+  Verify to their declared initial state before every launch; returning only a new tensor while
+  hiding a mutation is invalid.
 - Multi-kernel, multi-launch, multi-output, in-place/accumulate, and zero-launch no-op
   implementations use the same signature. A zero-launch branch returns the mathematically required
   outputs before deriving a positive grid or accessing tensor storage. An empty no-op is not forced
-  through a dummy kernel. A zero-launch output is the exact declared empty supplied storage. Use an
-  access-recording `Mapping`/tensor-storage wrapper plus zero-device-task observation to verify the
-  no-tensor-access rule; distinguish the host mapping lookup needed to return supplied outputs from
-  tensor storage access.
+  through a dummy kernel. A zero-launch output is the exact declared empty supplied storage.
+  Verify owns the access-recording `Mapping`/tensor-storage adapter and the launch guard that
+  verify the no-tensor-access rule; the host mapping lookup needed to return supplied outputs is
+  not tensor storage access.
 - `launch` performs tiling/grid selection, launch ordering, and every kernel call required by the
-  phase graph. Host-only helpers may prepare values but may not launch around the public boundary.
+  phase graph. Host-only helpers may prepare values but may not replace a declared device launch or
+  launch around the public boundary. Verify owns the observation that distinguishes a real launch
+  from host-only output.
 
 All final values are source-only constants, literal tables, or runtime derivations in
 `operator.py`, including tiles, loop/unroll values, grid parameters, JIT options, cache policies,
@@ -116,11 +119,15 @@ external files, `brief.md`, `test_operator.py`, or environment variables. No ext
 mandatory container name exists. Implementation-value changes are source changes to `operator.py`.
 
 Add a concise module or launch docstring with the candidate purpose, accepted variant names,
-input/output names, a minimal call example, and the supplied-output expectation, so the public
-call needs no temp brief or test. The example uses the exact two-argument call and shows that the
-caller supplies each `new_output`. The minimal call example must not rely on `import operator`;
-use `importlib` to load the delivered file under a non-shadowing module name, then make the exact
-two-argument call through that module. Do not create a separate usage document.
+input/output names with their shapes and dtypes, the aliasing and mutation rules (which inputs are
+read-only, mutated in place, or accumulated, and which outputs alias them), a minimal call example,
+the supplied-output expectation, and known limitations such as unsupported dtypes, shapes, layouts,
+or special-value behavior, so the public call needs no temp brief or test. The example uses the
+exact two-argument call and shows that the caller supplies each `new_output`. The minimal call
+example must not rely on `import operator`; use `importlib` to load the delivered file under a
+non-shadowing module name, then make the exact two-argument call through that module. Do not
+create a separate usage document. The parent's source audit checks this docstring as a
+source-audit requirement, not as an executable acceptance criterion.
 
 There is no mandatory `main`, standard script guard, candidate CLI, task/brief/report constant,
 embedded absolute path, or task/run bookkeeping in `operator.py`. Candidate code must not call
@@ -146,16 +153,16 @@ Work in this order.
    ordering and in-place initial-value semantics. Keep all JIT launches inside `launch`; do not add
    a protocol entrypoint, sibling candidate module, authoritative measurement, or reporting code.
 3. **Compile early, then smoke diagnostically.** Execute required early compile probes and the
-   smallest useful smoke cases with `python -I -B`. Use inline disposable probe commands or an
-   existing Verify-owned test without editing the test. Put compiler caches and captures only in
-   disposable sibling-temp locations. Separate processes and fresh cache locations are used when
-   required by the brief/backend. Smoke creates no persistent artifacts, no authoritative verdict,
-   and no additional workspace files. Fix local errors by changing one hypothesis at a time and
-   rerunning the smallest failing case.
-4. **Hand off or backtrack in the session.** State exact commands, environment/cache facts,
-   source-value choices, memory/smoke output, and unresolved defects in the ordinary handoff. Do
-   not tune against ticks or declare success from smoke output. Verify independently authors every
-   acceptance outcome after fresh full verification.
+   smallest useful smoke cases with `python -I -B`. Use only independent inline disposable probe
+   commands; never create, edit, read, or run `test_operator.py` or a candidate-specific substitute.
+   Put compiler caches and captures only in disposable sibling-temp locations. Separate processes
+   and fresh cache locations are used when required by the brief/backend. Smoke creates no
+   persistent artifacts, no authoritative verdict, and no additional workspace files. Fix local
+   errors by changing one hypothesis at a time and rerunning the smallest failing case.
+4. **Return for independent verification.** State exact commands, environment/cache facts,
+   source-value choices, memory/smoke output, and unresolved defects in the ordinary result. Do not
+   tune against ticks or declare success from smoke output. Independent Verify creates/finalizes its
+   test before candidate exposure and produces every acceptance outcome after a full suite.
 
 ## Environment handling
 
@@ -171,32 +178,31 @@ verdict, install dependencies, mutate the environment, or perform Verify's prefl
 after explicit remediation and recheck environment identity and baseline comparability after
 drift.
 
-## Backtracking and session-local no-progress stop
+## Backtracking and episode no-progress stop
 
-- **Local defect:** wrong tile/grid/offset/option, compile error, UB overflow, boundary
-  predication, output mapping, mutation initialization, or guard violation that can be fixed
-  without changing the brief. Implement may edit only temp `operator.py` and rerun the affected
-  disposable case; brief and test bytes remain unchanged before fresh full Verify.
-- **Structural evidence:** no legal source-value choice can satisfy the brief's route, phase graph,
-  residency, fusion, output, mutation, or boundary structure. Stop editing and return evidence to
-  Verify for classification through an ordinary session handoff. Only after Verify classifies
-  structural does Design reissue the complete brief in full. Implement then synchronizes only temp
-  `operator.py` to the reissued brief. Verify never edits the candidate.
-- **Invalid verification:** a wrong Verify-owned test, oracle, environment, or procedure produces
-  no implementation change. Wait for a valid Verify result; candidate bytes remain unchanged.
-- **Uncertain classification:** Verify performs one bounded reduction or validity recheck without
-  speculative candidate edits. Implement waits for a classified result.
+- **Local candidate defect:** valid Verify establishes a wrong tile/grid/offset/option, compile
+  error, overflow, boundary, mapping, mutation, or supported guard violation fixable without brief
+  change. Implement edits only temp `operator.py`; brief/test remain byte-identical and independent
+  Verify reruns the complete frozen suite.
+- **Structural evidence:** no legal source choice satisfies the brief. Stop editing and return
+  evidence to Design for a complete reissue; Implement synchronizes only candidate bytes and a new
+  independent suite is required. Verify never edits the candidate.
+- **Invalid verification:** produce no implementation change. The harness distinguishes
+  pre-candidate repair, same-bytes external rerun, independent procedural test repair, and semantic
+  quarantine. Candidate/brief remain unchanged unless Design owns a structural correction.
+- **Uncertain process outcome:** external crash/signal/timeout/backend limitation first receives
+  bounded triage. Candidate-caused native crash requires attribution before any Implement repair;
+  external/unresolved noncompletion is controller `NOT_RUN`, not automatic candidate repair.
 
-Session-local anti-thrashing limits are at most two failed same-signature local hypotheses, two
-structural reissues, and two uncertain reductions. Exhausting the applicable cap stops edits and
-returns the reason plus raw evidence as an ordinary response. No persistent counter, evidence,
-report, or stop file is created. Do not convert thrashing into silent retuning, and stop before any
-change that would alter the frozen contract or brief.
+The controlling logical episode owns at most two failed same-signature local hypotheses, two
+structural reissues, and two uncertain reductions. A child receives the remaining budget and never
+resets it. Exhaustion stops edits and returns the reason plus raw evidence; no persistent counter,
+report, or stop file is created.
 
 ## Output
 
-The ordinary Implement output is only the working temp
-`<session-temp>/pyasc/<run-id>/operator.py` plus a plain-language session handoff. Implement never
-publishes the candidate to user-output and never writes user output; existing user files remain
-unchanged. Final correctness, outcome classification, reproducibility, ticks, and Deliver belong
-to Verify.
+The ordinary Implement-child output is only the working temp
+`<session-temp>/pyasc/<run-id>/operator.py` plus a plain-language result returned to the parent.
+Implement never publishes the candidate to user-output and never writes user output; existing user
+files remain unchanged. Verify-child returns independent correctness, outcome, reproducibility, and
+tick evidence; the parent owns final audit and Deliver.

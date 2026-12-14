@@ -41,14 +41,14 @@ to a previously demonstrated operator. Revalidate uncovered dtype/shape/profile 
       Do not accept implicit GM clamping alone as proof of no out-of-bounds access.
       Full-tile accesses at/past an edge or simulator DMA/MTE boundary errors are defect
       evidence even when `assert_close` and output guards pass.
-- [ ] Every mutable output has the required **64 bytes per side**, converted to an element
-      count from its actual output dtype for the selected variant, filled with fixed sentinels
-      and compared bit-for-bit to a pre-launch snapshot. Dry run compares the entire storage of
-      every mutable output, not just the guards. Guards do not prove input-read safety;
-      source/index proofs and logs cover that separately.
+- [ ] Output guards, guard observability, per-launch poison, and storage-grouped restore follow
+      the harness; this checklist does not copy their mechanics. Route-specific source/index proofs
+      cover true extents and input-read safety separately, even when output values and guards pass.
 - [ ] Tail/pad lanes have defined values where consumed. Reduction pads use the correct
-      identity (sum 0, max `-inf`, min `+inf`, product 1), and other arithmetic cannot
-      turn the chosen pad into NaN/Inf that reaches a valid output.
+      identity: sum 0, product 1; `reduce_max` uses `-inf` for floating dtypes and the minimum
+      representable value for integer dtypes; `reduce_min` uses `+inf` for floating dtypes and
+      the maximum representable value for integer dtypes. Other arithmetic cannot turn the chosen
+      pad into NaN/Inf that reaches a valid output.
 - [ ] Input generation, every output shape/dtype, reduction axes and `keep_dims`, broadcast
       axes, flattening order, mutation, and output cast match Design. Reference evaluation
       precision, final cast, exact/bitwise or tolerance method, and `atol`/`rtol` come from
@@ -65,8 +65,10 @@ to a previously demonstrated operator. Revalidate uncovered dtype/shape/profile 
       Reject discarded/misordered mean, rstd, or variance outputs and missing gamma/beta even
       when the normalized output alone passes.
 - [ ] For reductions, reconstruct axes, axis-versus-scalar dtype legality, `keep_dims`, output
-      rank/shape, and real tail coverage. Check identity pads (sum 0, max `-inf`, min `+inf`,
-      product 1) and every partial-tile/multi-tile combine. The combine owner, association/order,
+      rank/shape, and real tail coverage. Check identity pads (sum 0, product 1; `reduce_max`:
+      `-inf` for floating dtypes or the minimum representable integer value; `reduce_min`:
+      `+inf` for floating dtypes or the maximum representable integer value)
+      and every partial-tile/multi-tile combine. The combine owner, association/order,
       intermediate precision, empty-domain identity, and determinism must match the brief; a
       single-tile-only candidate is incomplete when the logical extent needs multiple tiles.
 - [ ] For transpose, distinguish standalone from fused movement. Standalone transpose is 2-D UB
@@ -108,6 +110,11 @@ derivations with the actual compiled specialization and observable test output f
   values outside the measured interval and checks warmup and every measured output against
   the single-launch oracle before restoration. Raw measurement follows the task contract,
   never a route-fixed count or threshold.
+- attempted and real launches observed through the harness-owned validated observation path against
+  the JIT call sites that `launch` reaches for the variant. An attempt in a declared zero-launch
+  variant is a candidate contract failure; a declared-launch variant without an observed real
+  launch is host-side substitution of the UB-compute route. The harness owns detector validity and
+  its unknown-variant control; this checklist adds no copy of them.
 
 A candidate-caused disagreement among source values, actual specialization, and observable
 behavior is `VERIFY_CANDIDATE_FAIL`/exit 1. A tested-source hash mismatch or missing/stale
@@ -117,10 +124,9 @@ specialization.
 
 ## Defect routing
 
-Before routing any defect, apply Verify SKILL.md's session-local cap gate in memory: classify
-first, then allow at most two failed same-signature local hypotheses, two structural reissues,
-and two uncertain reductions. Exhaustion stops edits and returns the reason plus raw output as
-an ordinary response, without persisted records or user-output changes.
+Before routing any defect, apply Verify SKILL.md's controlling-logical-episode cap gate. The
+controlling episode owns the retry budget across children; exhaustion stops edits and returns raw
+evidence without persisted records or user-output changes.
 
 - **Local:** incorrect offset/grid/tile/unroll/option, missing valid extent or identity
   pad, UB overflow, rank/broadcast mistake, candidate input/output/mutation/guard handling

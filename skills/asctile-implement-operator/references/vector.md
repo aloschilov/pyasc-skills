@@ -36,7 +36,7 @@ Use the brief's selected mapping. For flat elementwise work, grid-stride tiles m
 coverage and tail proof direct:
 
 ```python
-@asctile.jit(vf_fusion=1)
+@asctile.jit
 def elementwise(a_ptr: asctile.GlobalAddress, b_ptr: asctile.GlobalAddress,
                 out_ptr: asctile.GlobalAddress, n: int,
                 tile: asctile.ConstExpr[int], uf: asctile.ConstExpr[int]):
@@ -111,10 +111,12 @@ dtype/shape/architecture combination.
   bf16/fp32; their scalar paths exclude int8 and bf16. `reduce_prod` is fp32-only on the
   axis path and has no scalar path. Promote fp16/bf16 accumulation to fp32 only where the
   selected API and task precision require it; cast as the output contract requires.
-- Pad with the consuming reduction's identity: sum 0, max `-inf`, min `+inf`, product 1.
-  This identity-padding rule also applies to each partial tile. If padded lanes enter other
-  arithmetic, choose a value that keeps that arithmetic defined and prevents padded NaN/Inf
-  from reaching a valid output; never rely on an omitted pad becoming zero.
+- Pad with the consuming reduction's identity: sum 0, product 1; `reduce_max` uses `-inf` for
+  floating dtypes and the minimum representable value for integer dtypes; `reduce_min` uses
+  `+inf` for floating dtypes and the maximum representable value for integer dtypes. This
+  identity-padding rule also applies to each partial tile. If padded lanes enter other arithmetic, choose a value that keeps that arithmetic
+  defined and prevents padded NaN/Inf from reaching a valid output; never rely on an omitted
+  pad becoming zero.
 - `keep_dims=True` retains each reduced axis as size 1; false squeezes it. A no-axis
   reduction returns a scalar where that operation exposes a scalar path. Make output rank,
   store shape, broadcast axes, and the different axis/scalar API behavior explicit in source and the session handoff.

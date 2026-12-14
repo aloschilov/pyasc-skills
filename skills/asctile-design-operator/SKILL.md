@@ -19,6 +19,11 @@ compile, or launch anything. Design reads installed-package contracts and perfor
 read-only capability introspection. A compile probe named by a brief is work for
 Implement, not an activity Design performs.
 
+Design is a logical role coordinated by the controlling session. Separate fresh contexts are a
+recommended enforcement option, not a required OpenCode topology. Design writes only the temporary
+brief and returns its path or an ordinary response; it never publishes. Supported publication later
+requires independent Verify, complete user AC coverage, and the required audits.
+
 ## Entry conditions
 
 Use this skill for a new AscTile operator, or when an authorized structural/contract
@@ -167,8 +172,10 @@ and early probes. Use provenance labels `user`, `installed_query`, `applied_comp
 
 The brief does not prescribe a kernel entry-point symbol, candidate protocol identifier,
 or operator-specific validation magic word. Later stages attach content-derived identity
-without changing the mathematical contract. Any brief change invalidates the later
-test's `BRIEF_SHA256`; the later test must be refreshed against the reissued bytes.
+without changing the mathematical contract. Any brief change invalidates the later test's
+`BRIEF_SHA256`. After candidate exposure, a brief change quarantines the old suite: the Design role
+reissues the complete brief and a new independent Verify derives its test before candidate exposure.
+Refreshing `BRIEF_SHA256` in a previously used test cannot continue the old suite.
 
 ### Structural backtrack
 

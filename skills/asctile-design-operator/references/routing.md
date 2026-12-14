@@ -182,14 +182,43 @@ remain open.
 | Required heading | Required content |
 |---|---|
 | **Request and clarifications** | Task ID, monotonic brief revision and superseded revision when applicable; original math/request and answers; exact scalar rules, reduction semantics, special-value policy, determinism and zero-extent semantics. |
-| **Acceptance criteria** | Unique `AC-*` criteria linked to semantic outputs, variants and executable cases; requested correctness/compile/performance/validation scope; independent output and guard checks, repeat/mutation rules and measurement status. Validation-only evidence is never a supported PASS. |
+| **Acceptance criteria** | Unique user-visible operator correctness criteria, each declared once with explicit variants and an executable case. Requested correctness/compile/performance/validation scope, output/mutation/boundary obligations and measurement status remain explicit. Compile and performance objectives use their own contracts; validation-only evidence is never supported PASS. |
 | **Tensors and variants** | Every scalar/tensor name, role, shape, dtype, layout/broadcast and alias/storage rule; every named variant and all shape/dtype/scalar/special-case bindings. |
 | **Input generation** | Deterministic generator or explicit values, seed, draw order, casts and input domain per variant, with provenance. |
 | **Independent reference and comparison** | Independent oracle math, evaluation precision/order, intermediate and output casts per output; exact/bitwise or approximate comparison and tolerances per output/variant, including special-value rules. |
 | **Mutation and boundaries** | Read-only/new/in-place/accumulate behavior, initialization, ownership, output mapping and restore rules; logical extents, no-access rules, padding identities, partial/empty behavior and guards for every mutable output. Verify supplies every new output; the candidate fills and returns the identical supplied tensor and never allocates a replacement. Existing mutable inputs are restored, not replaced. |
 | **Route and phase graph** | Primary route, decision basis, explicit pipe restrictions, legal alternatives considered, ordered/dependent phases, mechanisms, dataflow/residency, parallelism, launch grouping, inputs/outputs and empty branches. |
 | **Tile constraints and assumptions** | Implement-owned parameter names and symbolic rules; stable unique `constraint_id` values with kind/rule/provenance; evidence basis, assumptions and early probes; Implement-owned numerical/configuration choices without structural ambiguity. |
-| **Requested execution and scope** | Separate device profile, compilation architecture, execution backend, host backend, tensor residency, explicitness, fallback rule and validation limitations; performance objective or **Performance: not requested**, plus measurement and comparability rules. |
+| **Requested execution and scope** | Separate device profile, compilation architecture, execution backend, host backend, tensor residency, explicitness, fallback rule and validation limitations; optional compile/correctness-downgrade permissions with safe `forbidden` defaults; performance objective or **Performance: not requested**, plus measurement and comparability rules. |
+
+Declare each AC exactly once under **Acceptance criteria** using ordinary Markdown, for example
+`- **AC-ID** — variants: <variant-list>; <user-semantic criterion>`. Later mentions are
+cross-references, not new declarations. An AC describes requested operator behavior such as output
+values, mutation, aliasing, or boundaries. **Verify-owned controls are not acceptance criteria**:
+launch/recorder/comparator self-tests establish verification validity and never emit user AC lines.
+
+For correctness and performance requests, declare **at least one user correctness AC** and cover
+**every required correctness variant** with at least one AC. An empty set or uncovered variant is an
+incomplete brief, not a PASS. Applicability is expressed only by the AC→variants mapping; an
+inapplicable criterion is omitted from that variant rather than reported as a placeholder result.
+The parent reads only these declaration lines and the reported pairs; no JSON, AST extraction, or
+general Markdown serialization is required.
+
+The optional `compile_only_fallback` and `correctness_only_after_unsatisfied_measurement`
+permissions accept `permitted|forbidden` and default to `forbidden` when omitted; they need not be
+repeated in an unrelated brief. Compile-only fallback requires no explicit user backend choice, no
+validated runtime, available compilation, and prior permission. It is never a response to
+candidate, test, or measurement failure. Explicit compile-only delivery instead requires real
+nonempty compilation of every required specialization, route/source audit, and an explicit
+destination. A zero-launch no-op is not a compile specialization; all-zero compile-only returns
+existing `NOT_RUN`/exit 3 with `no_jit_specialization`, never a dummy launch or PASS.
+
+`correctness_only_after_unsatisfied_measurement: permitted` is the sole prior permission for a
+separate fresh correctness-scope suite after unsatisfied measurement. When it is `forbidden`,
+mandatory performance cannot downgrade to correctness. A declared zero-launch correctness
+criterion still reports executable correctness; only its measurement may be `not_applicable`.
+Compile and performance requirements remain in their respective gates and **Performance contract**,
+not in the user correctness AC namespace.
 
 Stable constraint IDs survive revisions while their meaning stays constant; changed
 meaning requires a new ID and a record of the superseded one. Constraint expressions are
@@ -216,12 +245,12 @@ traceability pattern, not the task-specific values.
 - Performance: not requested.
 
 ## Acceptance criteria
-- **AC-EMPTY** → variant `empty`, output `out`: for `N=0`, return exact empty fp32
-  storage, perform no JIT launch or tensor access, and use an empty independent oracle.
-- **AC-TAIL** → variant `tail`, output `out`: for `N=7`, every element matches the
-  independent fp32 reference bitwise, including signed zero; all output guards remain
-  intact and no access occurs outside `[0,N)`.
-- Verification scope: correctness. Each launch starts from the declared initial tensors.
+- **AC-EMPTY** — variants: `empty`; for `N=0`, return exact empty fp32 storage, perform no JIT
+  launch or tensor access, and use an empty independent oracle. Measurement alone is not applicable.
+- **AC-TAIL** — variants: `tail`; for `N=7`, every element matches the independent fp32 reference
+  bitwise, including signed zero; declared output-boundary evidence is valid and no access occurs
+  outside `[0,N)`.
+- Correctness scope includes both variants, and each launch starts from the declared initial tensors.
 
 ## Tensors and variants
 - `a`, `b`: read-only rank-1 fp32 inputs, logical shape `[N]`, contiguous 1-D, no
@@ -249,8 +278,9 @@ traceability pattern, not the task-specific values.
 - Restore the same supplied storage outside any measured interval if measurement is
   later requested. Each tensor has exactly `N` logical elements; padding never
   contributes to an output, and every partial-tile load/store clamps to `[0,N)`.
-- Verify owns 64-byte guards on each side of `out`, with guard element count derived
-  from the variant dtype. Empty storage remains exact and no access is fabricated.
+- Verify-owned guards follow the harness's device-observability and positive-control contract;
+  host-only guards are not device-boundary evidence. Empty storage remains exact and no access is
+  fabricated.
 
 ## Route and phase graph
 - Primary route: `vector` (`installed_query`); no Cube phase and no simpler legal
@@ -285,8 +315,10 @@ traceability pattern, not the task-specific values.
 - Selection is an agent default because this hypothetical user made no explicit
   execution choice; backend fallback is not permitted.
 - Scope is requested simulator correctness only, with no conclusion about another
-  execution environment or performance. Measurement is `not_requested` for AC-TAIL and
-  `not_applicable` for AC-EMPTY.
+  execution environment or performance. Measurement is `not_requested` for the tail variant and
+  `not_applicable` for the empty variant; neither measurement status replaces correctness coverage.
+- `compile_only_fallback`: `forbidden`.
+- `correctness_only_after_unsatisfied_measurement`: `forbidden`.
 ```
 
 ## 6. Optional full performance section
@@ -332,16 +364,32 @@ to choose a metric or target, ask a plain-language question instead of inventing
 
 For this hypothetical example only, assume the user supplied the 5% promotion objective
 and 1% tie band, and Design derived the other numeric rules for this task. These are not
-defaults for any other operator. Add an `AC-PERF-TAIL` criterion that traces the
-following decisions to the `tail` variant and its executable measurement case:
+defaults for any other operator.
 
-- **Metric (user):** `device_task_time` in microseconds, scoped to all device tasks in
-  the whole launch; sum selected tasks within each sample, then take the median across
-  samples.
-- **Tail objective (user):** minimize median whole-launch time to no more than 0.95 times
-  the separately verified eligible baseline in the same execution context.
-- **Promotion (user):** promote only when every requested variant meets its objective
-  and correctness remains PASS; otherwise do not promote.
+The addition changes the example's requested status; it is not measurement added to a
+brief that still says performance is not requested. Design reissues the complete brief as
+revision 2 superseding revision 1. In the reissued brief, `Performance: not requested` is
+replaced by the performance objective and this `### Performance contract`; the
+verification scope changes from correctness to performance, which still requires the
+correctness PASS; measurement is requested for the tail variant and stays `not_applicable` for
+the empty variant; and the scope sentence claims only simulator correctness and
+simulator-relative performance. The execution backend stays `simulator`, so the metric is
+simulator ticks and every performance conclusion carries an explicit simulator-relative
+limitation. The user correctness AC declarations remain unchanged. The tail objective belongs to
+the Performance contract below and is traced to its executable measurement case, not to an
+additional AC entry:
+
+- **Metric (user):** simulator ticks scoped to the whole launch (`whole_launch`). For each
+  sample, the Verify-owned test reads `rt.current_tick()` before and after the complete
+  synchronized `launch` and records `delta = end - start`; take the median across samples.
+  Simulator ticks are simulator-relative: they are never hardware latency, are never
+  converted to a time unit, and are never compared with NPU task time.
+- **Tail objective (user):** minimize median whole-launch simulator ticks to no more than
+  0.95 times the separately verified eligible baseline's median whole-launch simulator
+  ticks in the same simulator execution context. Meeting it is a simulator-relative result,
+  not a hardware-latency result.
+- **Promotion (user):** promote only when every variant with a requested measurement meets
+  its objective and correctness remains PASS; otherwise do not promote.
 - **Noise (`agent_decision`, local to this example):** relative median absolute deviation
   threshold 0.03, at most two measurement retries, then measurement inconclusive without
   changing correctness.
@@ -349,7 +397,8 @@ following decisions to the `tail` variant and its executable measurement case:
 - **Measurement (`agent_decision`):** 2 warmups, 7 samples, 3 fresh-process repeats;
   compile once and warm cache before measured repeats; synchronize before output capture
   and interval completion; restore mutable inputs before every launch and outside the
-  measured interval; retain every task record and effective environment.
+  measured interval; retain every raw `start`/`end`/`delta` tick record and the effective
+  environment.
 - **Budget (`agent_decision`):** at most 6 trials and 20 wall-clock minutes for this
   short bounded optimization attempt.
 - **No progress (`agent_decision`):** stop after 2 consecutive complete trials with no
@@ -397,7 +446,9 @@ Never ask about Cube versus Vector, residency, tile sizes, `cv_ratio`, `DistribM
 A structural defect can invalidate the route, transfer, output mapping, mutation model,
 or empty-branch behavior. Re-run semantic extraction only for clarified facts, then
 repeat capability query and legal-route enumeration against the original request plus
-the defect evidence. Reissue the complete human brief in full, including every dependent
-section and acceptance link. Preserve constraint IDs whose meanings did not change and
-identify any replaced IDs explicitly. Increment the brief revision and require the later
-test to refresh `BRIEF_SHA256` against the reissued bytes.
+the defect evidence. The Design role reissues the complete human brief in full, including
+every dependent section and acceptance link. Preserve constraint IDs whose meanings did not change
+and identify any replaced IDs explicitly. Increment the brief revision. After candidate exposure,
+the changed brief quarantines the old suite: a new independent Verify derives its test against the
+reissued bytes before candidate exposure rather than merely refreshing `BRIEF_SHA256` in the old
+test.

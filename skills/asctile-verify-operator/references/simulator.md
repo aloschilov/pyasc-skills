@@ -41,7 +41,8 @@ without changing the backend or creating any auxiliary handoff file.
 When the brief requests compile-only or the compile phase of a runtime verification:
 
 1. Create a fresh explicit `PYASC_CACHE_DIR` and invoke the canonical test with intentional
-   `PYASC_DRY_RUN=1`; all other gated variables follow the harness.
+   `PYASC_DRY_RUN=1`; all other gated variables follow the harness. Intentional dry run belongs
+   only to this compile-only invocation.
 2. Exercise the actual candidate JIT path only through the keyword-only `launch` boundary.
    Require real compilation and compiler-reported memory metadata, and pass
    `Launcher.check_memory_overflow` against the queried active profile.
@@ -52,31 +53,50 @@ When the brief requests compile-only or the compile phase of a runtime verificat
    and tested source hash to stdout. Keep disposable compiler logs and captures in sibling temp.
 
 Compile-only PASS establishes compilation, not runtime execution, numerical correctness,
-simulator ticks, NPU support, or performance. If no runtime is available, only the brief's
-pre-authorized compile-only limited outcome can use the scoped terminal rules; otherwise produce
-`NOT_RUN`/exit 3 without publication.
+simulator ticks, NPU support, or performance. Explicit compile-only delivery requires at least one
+real nonempty JIT compilation, the independent Verify route/source audit, and an explicit destination. Never
+run a zero-launch no-op as a compile specialization. If every requested compile-only variant is
+zero-launch, return existing `NOT_RUN`/exit 3 with ordinary textual reason `no_jit_specialization`;
+do not create a dummy launch or PASS.
+
+Compile-only fallback additionally requires no explicit user backend choice, no validated runtime,
+available compilation, and prior brief `compile_only_fallback: permitted`. It is never permitted
+after candidate, test, or measurement failure. An unavailable explicit backend and every fallback
+condition not fully satisfied produce `NOT_RUN`/exit 3 without publication.
 
 ## 3. Runtime warmup and correctness
 
 For each brief variant, use a separate canonical process and generate inputs once from the
 independent brief contract. The Verify-owned test allocates and snapshots every mutable tensor
-and every mutable-output guard as specified by the harness. Cache and capture locations are
+and every mutable-output guard as specified by the harness, which also owns the per-launch
+`new_output` poison and the storage-grouped snapshot/restore. Cache and capture locations are
 sibling temp, outside the three-file workspace.
+
+Installed-provenance limitation: the recorded NumPy host handle copies only `array.nbytes` from
+the supplied payload view. Guard regions around that view are therefore host-only and do not
+establish device-side boundary coverage. Re-probe the installed transfer capability and pass the
+harness's guard controls before making such a claim; otherwise narrow the claim or return the
+applicable unsupported/`NOT_RUN` outcome. No private handle patch is a universal simulator protocol.
 
 For warmup and every repeated launch:
 
-1. Restore every mutable tensor to the declared initial state before the launch and outside any
-   measured interval; perform any restoration synchronization outside that interval.
+1. Poison every required `new_output` payload and restore every mutable tensor to the declared
+   initial state before the launch and outside any measured interval, restoring each underlying
+   storage once per restore event as the harness specifies; perform any restoration
+   synchronization outside that interval.
 2. Synchronize with `rt.synchronize()`, invoke the complete candidate `launch`, and synchronize
    again. Do not call a JIT kernel directly from the test.
-3. Outside any measured interval, capture all semantic outputs and guarded storage, then check
-   exact dtype/shape/values, special values/determinism, mutability/aliasing, and every guard
-   against the independent single-launch oracle. Check each result before restoring for the next
-   launch.
+3. Outside any measured interval, capture all semantic outputs and each observable guarded
+   allocation, then check exact dtype/shape/values, special values/determinism,
+   mutability/aliasing, and every supported guard against the independent single-launch oracle.
+   Check each result before restoring for the next launch.
 
 A zero-launch no-op instead observes zero JIT tasks and no tensor storage access, returns the
-exact declared output, and marks measurement `not_applicable`. Empty-domain identity math is not
-forced into that no-op rule.
+exact declared output, and marks measurement `not_applicable`. Verify observes it with validated
+launch/storage controls owned by the harness; the candidate supplies neither. Every declared
+correctness criterion for that variant must still pass. Compile-only does not establish
+correctness. Empty-domain identity math is not forced into the no-op rule, and zero-launch is never
+used as a compile specialization.
 
 Only a variant whose warmup and all required repeated correctness checks pass is eligible for a
 measurement summary. Candidate self-PASS or candidate-reported ticks are ignored as authority;
@@ -129,12 +149,14 @@ selectively discarding samples, or silently retrying.
 Host contention, simulator scheduling effects, and other valid environment variability that make
 the task's dispersion or repeatability rule fail produce `MEASUREMENT_UNSATISFIED`/exit 4 after
 correctness, not a candidate defect. Preserve independently established correctness and every raw
-sample. While the task retry policy permits, repeat only the measurement operation with unchanged
-candidate and brief and no auxiliary handoff file. After exhaustion, mandatory performance stops
-without publication. Correctness-only delivery requires prior brief permission, an explicit
-performance limitation, and a separate fresh full correctness-scope suite with exit 0 and exact
-`VERIFY_VARIANT_PASS scope=correctness` markers for every variant. Neither path claims performance
-without comparable measured evidence.
+sample. While the task retry policy permits, repeat only the measurement operation with
+byte-identical candidate, test, and brief and no auxiliary handoff file. This measurement-only retry
+does not create a new suite and preserves independently established correctness. After exhaustion,
+mandatory performance stops without publication. Correctness-only delivery requires prior brief
+`correctness_only_after_unsatisfied_measurement: permitted`, an explicit performance limitation, and
+a separate fresh full correctness-scope suite with exit 0 and exact
+`VERIFY_VARIANT_PASS scope=correctness` markers for every variant. The permission defaults to
+`forbidden`. Neither path claims performance without comparable measured evidence.
 
 A simulator-specific controlled observation or workaround is evidence about the recorded
 simulator/profile only. It is not automatically a candidate defect, an NPU fact, or a global
@@ -167,10 +189,19 @@ No new simulator execution is claimed by this documentation-only revision.
 ## 6. Observable output and interpretation
 
 The test prints raw tick/process/output/guard facts, candidate hashes before and after activity,
-and source/environment/recipe identities to stdout. Disposable raw captures stay in sibling temp;
-the session transcript preserves every failed or inconclusive invocation without creating durable
-default evidence. Durable evidence requires a separately activated extension and an explicitly
-selected destination outside default user output.
+and source/environment/recipe identities to stdout. The terminal marker is the last test-owned
+Python stdout line, not necessarily the last raw simulator stdout line. Preserve any later simulator
+runtime trailer as non-authoritative diagnostics; it cannot create, erase, or alter a verdict.
+Disposable raw captures stay in sibling temp; the session transcript preserves every failed or
+inconclusive invocation without creating durable default evidence. Durable evidence requires a
+separately activated extension and an explicitly selected destination outside default user output.
+
+An external simulator crash, signal, or external per-variant timeout is initially uncertain and
+receives bounded triage without candidate edits. When authoritative execution did not complete for
+that external cause, the controlling suite returns existing `NOT_RUN`/exit 3 with summary
+`authoritative execution did not complete`; never rewrite raw status, fabricate a marker, or start
+candidate repair automatically. A caught candidate exception remains exit 1 and a test-owned
+exception remains exit 2.
 
 - Simulator ticks are **never hardware latency**; never convert simulator ticks to nanoseconds,
   microseconds, milliseconds, or NPU task time.

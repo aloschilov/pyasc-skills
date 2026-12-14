@@ -62,6 +62,11 @@ same installed-legality and independent-evidence audit.
 
 ## Independent memory-capacity checklist
 
+`MEMORY_CHECK` is the per-variant memory evidence this checklist refers to: the compiled
+specialization's compiler-reported `memory_consumed` values for the six banks UB, L1, L0A, L0B,
+L0C and BT, together with the `Launcher.check_memory_overflow` result for those values against the
+queried active-profile capacities. Either part alone is not `MEMORY_CHECK`.
+
 - [ ] The specialization used for each variant passes `Launcher.check_memory_overflow`
       and reports all six actual compiler-consumption values. Source sizing arithmetic
       is supporting evidence, never a replacement for the compiled specialization's
@@ -104,9 +109,9 @@ same installed-legality and independent-evidence audit.
       alone, and do not generalize this simulator evidence to NPU.
 - [ ] Every output `copy_out(real_shape=...)` has rank 2, does not exceed its local tile,
       and equals the exact valid M/N extent at that tile origin. Stores cannot write
-      padded C lanes. Every mutable output has bit-identical 64-byte guards on both sides,
-      converted to elements using its actual dtype, while source/index proofs separately
-      cover input reads.
+      padded C lanes. The harness owns output guards, guard observability, per-launch poison,
+      storage-grouped restore, and launch/no-access observation; this checklist separately proves
+      true extents and input-read safety.
 - [ ] For a brief whose operand layout needs no transpose, any actual transpose is
       unjustified and must be reconciled with the brief and evidence. Design labels such as
       NONE/L1/L0 are not mistaken for installed API enums.
@@ -150,10 +155,9 @@ violation.
 
 ## Defect routing
 
-Before routing any defect, apply Verify SKILL.md's session-local cap gate in memory: classify
-first, then allow at most two failed same-signature local hypotheses, two structural reissues,
-and two uncertain reductions. Exhaustion stops edits and returns the reason plus raw output as
-an ordinary response, without persisted records or user-output changes.
+Before routing any defect, apply Verify SKILL.md's controlling-logical-episode cap gate. The
+controlling episode owns the retry budget across children; exhaustion stops edits and returns raw
+evidence without persisted records or user-output changes.
 
 - **Local → Implement:** concrete tile/grid/offset/K-bound error, accumulator init/store
   placement, output clamp, per-bank overflow, option/observation mismatch, or a locally
