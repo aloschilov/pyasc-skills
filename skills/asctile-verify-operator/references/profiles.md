@@ -14,11 +14,12 @@ the three-file workspace and user output are forbidden source locations. Under e
 `brief.md`, `operator.py`, and
 `test_operator.py`, a machine-generated `manifest.json`, and raw per-variant captures only to the
 explicitly selected evidence destination `<evidence-dir>/<run-id>/`. Under explicit activation,
-the LLM may write only human `RESULT.md` in the explicitly selected evidence destination
-`<evidence-dir>/<run-id>/`.
+Verify-child, never the parent, may write only human `RESULT.md` in the explicitly selected evidence
+destination `<evidence-dir>/<run-id>/`.
 
 `run_audit.py` invokes every canonical test through `python -I -B` and captures the actual exit,
-raw stdout, and raw stderr. Audit never changes the executable verdict or publication authority.
+raw stdout, and raw stderr. Verify-child returns these results to the parent and never publishes.
+Audit never changes the executable verdict or publication authority.
 
 ## Performance comparison
 

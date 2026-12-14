@@ -1,10 +1,12 @@
 # Verify reference: provisional NPU execution and profiling
 
 **Provisional:** this is the NPU procedure to validate against an actual installed device, not a
-claim that NPU support has already been accepted. On the current evaluation host, NPU acceptance
-is `not_run` and **never PASS**; no device, kernel execution, numerical correctness, profiler, or
-hardware-performance result is inferred from this document. Re-probe every fact on the execution
-host.
+claim that NPU support has already been accepted. **NPU claims require local accepted evidence** for
+the exact installed package version, device profile, and execution host. This repository supplies no
+accepted NPU run: each local verification starts at `not_run` and is **never PASS** until an actual
+run supplies accepted evidence. No device execution, numerical correctness, profiler, or hardware
+performance result is inferred from this document or simulator evidence; re-probe every fact on the
+execution host.
 
 NPU mechanics are subordinate to the [independent test recipe](harness.md) and Verify's
 backend/outcome matrices. The recipe owns the candidate boundary, process protocol, oracle, and
@@ -65,21 +67,23 @@ API details and does not permit launching before profiler setup:
 
 1. Generate inputs and construct the independent reference once from the brief. Establish
    residency and transfer inputs as required.
-2. The Verify-owned test allocates every declared `new_output` and passes its payload in
-   `inputs` under the output name. Allocate **64-byte guards on both sides of every mutable
-   output**, with element counts derived from that output's actual dtype. Candidate-owned
+2. The Verify-owned test allocates every declared `new_output` and passes it in `inputs` under the
+   output name. When the brief requires guards, use an installed device-resident allocation and
+   transfer mechanism that satisfies the harness's observability controls. Candidate-owned
    replacement/new-output allocation is forbidden. Existing in-place/accumulated inputs retain
    their supplied storage. Zero-launch outputs still have exact declared empty storage.
 3. Snapshot every mutable tensor in its actual resident storage, including every guard and reused
-   output's declared initialization. Record initial hashes before any launch.
+   output's declared initialization, grouped by underlying storage as the harness specifies.
+   Record initial hashes before any launch.
 4. Create and configure the Verify-owned profiler described in §3, including its sibling-temp raw
    output destination and requested metric types, before any warmup or measured launch.
 
 For each warmup or measured launch:
 
-1. Before every launch, restore all mutable tensors to those initial values and restore reused
-   output initialization in the same supplied storage; do not replace it. Complete the restore
-   and its device synchronization **outside the measured interval**.
+1. Apply harness §7's preparation in its required order: restore all mutable tensors once per
+   underlying storage in the same supplied storage, then poison every required `new_output` payload
+   as its last write. Complete restoration, poison, and device synchronization **outside the
+   measured interval**, with no restore between poison and launch.
 2. Invoke only the candidate's keyword-only `launch`. Do not directly invoke a JIT kernel, call
    candidate-owned profiling, or use `asctile.autotune` as a correctness or measurement oracle.
 3. Use the probed installed NPU synchronization operation to synchronize all work belonging to
@@ -87,10 +91,10 @@ For each warmup or measured launch:
    device/stream context where exposed, and its placement before/after launch and profiling
    completion. A launch return or host mapping alone is not completion evidence.
 4. Recheck the effective backend/profile after launch. Only after completion, perform output
-   capture: copy/read every semantic output and the **full guarded allocation** from device
-   storage using the installed transfer API. Include auxiliary outputs and all
+   capture: copy/read every semantic output and each **device-visible guarded allocation** from
+   device storage using the installed transfer API. Include auxiliary outputs and all
    in-place/accumulated tensors, not only the first output. Capture/readback, oracle comparison,
-   guard comparison, hashes, and any later restore are outside the measured interval.
+   supported guard comparison, hashes, and any later restore are outside the measured interval.
 5. Check warmup and every measured output before restoration. Require every returned `new_output`
    to be the identical supplied tensor. Exact dtype, shape, values, NaN/Inf/signed-zero policy,
    determinism, aliasing, and all guards follow the brief. A wrong measured output or a
@@ -98,7 +102,9 @@ For each warmup or measured launch:
    profiler noise or a measurement-only failure.
 
 For a zero-launch no-op, record no NPU task and no tensor storage access and mark measurement
-`not_applicable`; do not create a dummy NPU launch to obtain a duration.
+`not_applicable`; do not create a dummy NPU launch to obtain a duration. Verify observes it with
+the launch guard and recording adapter the harness owns, which also carry the harness's
+unknown-variant control; the candidate supplies neither.
 
 ## 3. Verify-owned Profiler and raw task-time evidence
 
@@ -179,19 +185,19 @@ measurement from a device-task-only scope.
 ## 5. Scoped evidence and validation boundary
 
 Only correct output/guard observations and comparable raw task records can support measured
-performance. Performance PASS additionally requires comparable measured evidence for every
-required variant and the exact scope above. An invalid Verify procedure produces
-`INVALID_VERIFY`/exit 2 and requires a fresh valid run before any scoped delivery or publication.
+performance. Performance PASS requires comparable evidence for every variant with requested
+measurement and the exact scope above; `not_applicable` instead retains its pre-bound
+`scope=correctness` without `--measure`. An invalid Verify procedure produces `INVALID_VERIFY`/exit
+2 and requires a fresh valid run before any scoped delivery or publication.
 Retryable inconclusive measurement produces `MEASUREMENT_UNSATISFIED`/exit 4 and repeats only the
-measurement operation under the brief's explicit policy with unchanged candidate and brief. After
-the task policy, mandatory performance stops without publication. Correctness-only delivery
+measurement operation under the brief's explicit policy with unchanged candidate, test, and brief.
+After the task policy, mandatory performance stops without publication. Correctness-only delivery
 requires prior brief permission and a separate fresh full correctness-scope suite with exit 0 and
 exact `VERIFY_VARIANT_PASS scope=correctness` markers for every variant. No noise, tie, retry,
 sample-count, or promotion number is supplied by NPU mechanics.
 
-Until the NPU procedure has accepted evidence on the selected profile, all actual NPU runs are
-validation-only with `VALIDATION_ONLY`/exit 5. Even a numerically correct validation run is not a
-supported backend PASS and cannot be relabelled authoritative NPU performance without protocol
-acceptance or the separate limited validation-only consent described above. On the current
-evaluation host the NPU run remains `not_run`; no PASS, measurement, publication, or supported
-delivery may be fabricated from simulator evidence.
+Until the NPU procedure has accepted local evidence on the selected profile/host, actual NPU runs
+remain validation-only with `VALIDATION_ONLY`/exit 5 or `not_run` before execution. Even a
+numerically correct validation run is not supported backend PASS or hardware-performance evidence.
+The opening local-evidence boundary owns claim status; no PASS, measurement, publication, or
+supported delivery may be fabricated from simulator evidence.

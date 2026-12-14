@@ -58,9 +58,15 @@ same installed-legality and independent-evidence audit.
       creation, GM→L1/L1→L0 A/B load, or `matmul_acc`. A later zero-length output clamp is
       not a substitute. Directed acceptance covers `m_L1>base_m`, `n_L1>base_n`, partial
       first/last and empty trailing sub-tiles, grid>1, and outer/inner K>1; record real
-      compile/runtime evidence rather than source enumeration alone.
+      compilation evidence and, for runtime verification, execution evidence rather than source
+      enumeration alone.
 
 ## Independent memory-capacity checklist
+
+`MEMORY_CHECK` is the per-variant memory evidence this checklist refers to: the compiled
+specialization's compiler-reported `memory_consumed` values for the six banks UB, L1, L0A, L0B,
+L0C and BT, together with the `Launcher.check_memory_overflow` result for those values against the
+queried active-profile capacities. Either part alone is not `MEMORY_CHECK`.
 
 - [ ] The specialization used for each variant passes `Launcher.check_memory_overflow`
       and reports all six actual compiler-consumption values. Source sizing arithmetic
@@ -97,16 +103,16 @@ same installed-legality and independent-evidence audit.
       direct GM→L0 load and a `pad_value`-only call. Do not accept source comments that
       claim masked Cube operands when the wrapper rejects them.
 - [ ] For the declared static-padded tail family, plain GM→L1 loads use true descriptors
-      and static padded tiles. On the validated simulator path, use the tail GEMM's compiled/
-      runtime correctness and DMA evidence rather than interpreter semantics. Prove that
+      and static padded tiles. For runtime verification on the validated simulator path, use the
+      tail GEMM's runtime correctness and DMA evidence rather than interpreter semantics. Prove that
       each load origin belongs to a real logical tile and that only valid M/N extents are
       stored. Do not infer input-read safety from output guards or numerical correctness
       alone, and do not generalize this simulator evidence to NPU.
 - [ ] Every output `copy_out(real_shape=...)` has rank 2, does not exceed its local tile,
       and equals the exact valid M/N extent at that tile origin. Stores cannot write
-      padded C lanes. Every mutable output has bit-identical 64-byte guards on both sides,
-      converted to elements using its actual dtype, while source/index proofs separately
-      cover input reads.
+      padded C lanes. The harness owns output guards, guard observability, per-launch poison,
+      storage-grouped restore, and launch/no-access observation; this checklist separately proves
+      true extents and input-read safety.
 - [ ] For a brief whose operand layout needs no transpose, any actual transpose is
       unjustified and must be reconciled with the brief and evidence. Design labels such as
       NONE/L1/L0 are not mistaken for installed API enums.
@@ -123,9 +129,9 @@ same installed-legality and independent-evidence audit.
 
 ## Source, specialization, and observation reconciliation
 
-For each variant, reconcile `operator.py` source constants, literal tables, and runtime
-derivations with the actual compiled specialization, memory metadata, and observable test
-output for all of the following:
+For each compiled variant, reconcile `operator.py` source constants, literal tables, and runtime
+derivations with that specialization and memory metadata; for runtime verification, also reconcile
+observable test output for all of the following:
 
 - [ ] grid/launch bounds, runtime core query, kernel `block_num()`/`block_idx()` use,
       M/N tile ownership, and the actual `m_L1/n_L1/k_L1/base_m/base_n/base_k` values;
@@ -136,11 +142,11 @@ output for all of the following:
       tail padding and output clamp, and per-tensor `l2_cache` policy;
 - [ ] complete `ConstExpr` set versus runtime scalars, actual kernel/compile options,
       seed and operand draw order, cache directory and truthful cache-warm state;
-- [ ] identical input tensors, kernel, grid, tile family, and options for warmup correctness and
-      every measured launch. The selected backend test restores every mutable tensor outside
-      the measured interval and checks warmup and every measured output against the
-      single-launch oracle before restoration. Preserve each variant's observable output even
-      when two variants legitimately share a compiled specialization.
+- [ ] For runtime verification, require identical input tensors, kernel, grid, tile family, and
+      options for warmup correctness and every measured launch. The selected backend test follows
+      the harness's launch preparation and checks warmup and every measured output against the
+      single-launch oracle before restoration. Preserve each variant's observable output even when two variants
+      legitimately share a compiled specialization.
 
 A candidate-caused disagreement among source values, actual specialization, and observable
 behavior is `VERIFY_CANDIDATE_FAIL`/exit 1. A tested-source hash mismatch or missing/stale
@@ -150,10 +156,9 @@ violation.
 
 ## Defect routing
 
-Before routing any defect, apply Verify SKILL.md's session-local cap gate in memory: classify
-first, then allow at most two failed same-signature local hypotheses, two structural reissues,
-and two uncertain reductions. Exhaustion stops edits and returns the reason plus raw output as
-an ordinary response, without persisted records or user-output changes.
+Before routing any defect, apply Verify SKILL.md's controlling-logical-episode cap gate. The
+controlling episode owns the retry budget across children; exhaustion stops edits and returns raw
+evidence without persisted records or user-output changes.
 
 - **Local → Implement:** concrete tile/grid/offset/K-bound error, accumulator init/store
   placement, output clamp, per-bank overflow, option/observation mismatch, or a locally
