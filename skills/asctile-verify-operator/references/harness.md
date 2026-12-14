@@ -33,15 +33,18 @@ every oracle case against each user AC independently. Retry preserves that bound
   The new Verify derives expectations from the original request and current brief, not prior
   expected values. A brief change first returns to Design.
 
-Unchanged semantics never justify changing expected output to match a candidate. A measurement-only
-retry under the brief's explicit retry policy, with candidate, test, and brief byte-identical,
-remains in the same otherwise valid suite. No persistent quarantine/state artifact is created.
+Unchanged semantics never justify changing expected output to match a candidate. A brief-authorized
+measurement-only retry keeps candidate/test/brief byte-identical and stays in the same otherwise
+valid suite without adding a planned correctness process. Success supplies a replacement exit-0
+pre-bound performance outcome for only that process's unresolved measurement; retain original
+correctness/AC evidence and raw history. It cannot repair candidate, AC, or Verify failures.
+No persistent quarantine/state artifact is created.
 
 Embed the following creation-time constants directly in `test_operator.py`:
 
 - `BRIEF_SHA256`: SHA256 of the complete `brief.md` bytes;
 - `REQUESTED_BACKEND`: exactly the brief-selected execution backend;
-- every required variant, requested supported scope, and explicit measurement term;
+- every required variant, its expected terminal scope, and explicit measurement term;
 - the reviewed user correctness AC→variants mapping as creation-time test data, without adding
   marker fields or requiring a second serialized brief contract.
 
@@ -194,14 +197,6 @@ only invocation permitted to set or inherit intentional `PYASC_DRY_RUN=1`. No ot
 may set or inherit `PYASC_DRY_RUN`; never replace the ordinary unset with `0`, an empty string,
 or `false`. Keep `PYASC_CACHE_DIR` explicit and report cold/warm state.
 
-Explicit compile-only delivery requires real nonempty JIT compilation, the route/source audit,
-and an explicit destination. Compile-only fallback additionally requires all of: no explicit user
-backend choice, no validated runtime available, available compilation, and prior brief permission.
-It is never allowed after candidate, test, or measurement failure. Never run a zero-launch no-op
-as a compile specialization. If every requested compile-only variant is zero-launch, return
-existing `NOT_RUN`/exit 3 with ordinary textual reason `no_jit_specialization`; do not fabricate
-a launch or compilation PASS.
-
 `--measure` is permitted only with a complete explicit performance contract in the brief. No
 performance measurement occurs by default. Resolve `PYASC_COMPILER` or `bisheng`, and
 `PYASC_LINKER` or `ld.lld`, with `shutil.which`; print raw selection, resolved executable, version
@@ -250,14 +245,14 @@ brief. Never consume candidate-generated inputs or references as authority.
 9. **Launch guard and recording adapter:** when the brief relies on launch or no-access evidence,
    Verify owns the observation and probes the installed path before candidate import. Use an
    installed capability that covers every actual launch route under test; no private hook is a
-   universal protocol. For a **declared-launch variant**, ordinary correctness requires at least
-   one observed **real launch**; host-computed output without it is candidate failure. An attempted
-   launch in a declared zero-launch variant or outside the public `launch` call is also candidate
-   failure. Before relying on either observation, pass a positive control on that path. A
-   test-owned **synthetic positive control** may use scratch storage or a test kernel, so a
-   zero-only suite needs no nonempty candidate variant; it emits no user AC or candidate PASS.
-   Route/source audit separately rejects a private/runtime bypass. Host mapping lookup alone is not
-   tensor storage access.
+   universal protocol. For runtime verification of a declared-launch variant, ordinary correctness
+   requires at least one observed **real launch**; host-computed output without it is candidate
+   failure. An attempted launch in a declared zero-launch
+   variant or outside the public `launch` call is also candidate failure. Before relying on either
+   observation, pass a positive control on that path. A test-owned **synthetic positive control**
+   may use scratch storage or a test kernel, so a zero-only suite needs no nonempty candidate
+   variant; it emits no user AC or candidate PASS. Route/source audit separately rejects a
+   private/runtime bypass. Host mapping lookup alone is not tensor storage access.
 10. **Guards and boundaries:** when the brief requires boundary guards, allocate 64 bytes per side
     for every mutable output, derive elements from the actual dtype, fill fixed sentinels, and
     compare both regions bit-for-bit. Device-side guard coverage requires the guards to occupy the
@@ -312,14 +307,17 @@ For each variant, the test performs the following sequence:
    forbidden mutation must be detected. Group snapshots and restores by underlying storage: names
    that alias one storage form one group with one snapshot and one declared initial content.
    Print initial hashes.
-3. For intentional compile-only execution, use a fresh external cache and real compiler memory
-   metadata. Require bit-identical full storage of every mutable output after dry run, not merely
-   unchanged guards. Compile-only creates no runtime correctness claim.
-4. Before every warmup, correctness, or measured launch, including the first, poison every required
-   `new_output` payload as section 6 requires and restore every mutable tensor to the declared
-   initial value in the same supplied storage. Restore each underlying storage exactly once per
-   restore event, never once per aliasing name. Snapshot/restore and restoration synchronization
-   occur outside the measured interval.
+3. For compile-only, use a fresh external cache and invoke `launch` for every required real nonempty
+   JIT specialization. Require compiler memory metadata and capacity checks, plus bit-identical full
+   mutable storage including payloads/guards. Dry run has no real kernel launch or runtime
+   correctness claim; skip steps 4–10.
+4. Before every actual warmup, correctness, or measured launch of a declared-launch variant,
+   including the first, restore every mutable tensor to its declared initial value in the same
+   supplied storage. Restore each underlying storage exactly once per restore event, never once per
+   aliasing name. Then poison every required `new_output` payload as section 6 requires: poison is
+   the last write to those payloads, with no subsequent restore. Do not poison guards or existing
+   in-place/accumulated inputs. Synchronize after restoration and poison, outside the measured
+   interval.
 5. Invoke only `launch(inputs=inputs, variant=variant)`. Synchronize and capture according to the
    selected backend. Recheck effective backend/profile after every launch and reject candidate
    environment or backend spoofing.
@@ -327,11 +325,11 @@ For each variant, the test performs the following sequence:
    allocation. Run the complete oracle, representation, special-value, determinism, mutation, and
    supported guard checks before subsequent restoration. Do not collect a performance sample unless
    the brief designates the launch as measured.
-7. For each measured launch, preserve preceding output evidence, restore mutable state and
-   synchronize outside the interval, begin only the brief-selected measurement interval, invoke the
-   complete launch, perform required completion synchronization, and end the interval. Outside the
-   interval, capture outputs/guards, read raw tick/profiler data with the test, and check
-   correctness before restoration.
+7. For each measured launch, preserve preceding output evidence and perform step 4's
+   restore → poison → synchronize preparation outside the interval. Begin only the brief-selected
+   measurement interval, invoke the complete launch, perform required completion synchronization,
+   and end the interval. Outside the interval, capture outputs/guards, read raw tick/profiler data
+   with the test, and check correctness before restoration.
 8. Check warmup and every measured output. Wrong measured output, or a guard mismatch from a
    validated guard detector, is candidate failure rather than measurement noise; discard the
    performance result for the affected variant. Candidate-caused launch failure is
@@ -350,12 +348,14 @@ For each variant, the test performs the following sequence:
     not user AC lines.
 
 For an otherwise successful correctness suite, the parent compares the ordinary Markdown AC
-declarations with raw reported pairs. Correctness and performance requests require at least one
+declarations with raw reported pairs separately in each brief-planned process, including every
+brief-required fresh-process repetition. Correctness and performance requests require at least one
 user correctness AC and coverage of every required correctness variant. Each AC is declared once;
-each required pair has exactly one `passed` line; missing, extra, duplicate, wrong-variant, or
-`failed` lines invalidate the suite and block publication. Coverage never replaces an earlier
-candidate failure, invalid Verify, NOT_RUN, or measurement failure. Compile-only and performance
-then satisfy their separate compilation/measurement gates rather than encoding scopes in AC lines.
+in each planned process, every applicable required pair has exactly one `passed` line. A missing,
+extra, duplicate, wrong-variant, or `failed` line in any such process, a missing required
+process/repetition, or an unplanned extra repetition invalidates the suite and blocks publication.
+Coverage never replaces an earlier candidate failure, invalid Verify, NOT_RUN, or measurement
+failure.
 
 A Verify-owned collector defect is measurement failure and can invalidate verification. Missing
 measurement capability after independent correctness is measurement unavailable. Neither condition
@@ -393,7 +393,7 @@ forbidden.
 
 | Exit | Test-owned marker or controller outcome | Rule |
 |---:|---|---|
-| 0 | `VERIFY_VARIANT_PASS` | Supported requested-scope PASS only |
+| 0 | `VERIFY_VARIANT_PASS` | Supported pre-bound variant-scope PASS only |
 | 1 | `VERIFY_CANDIDATE_FAIL`, or attributed controller outcome | Valid caught candidate failure or controller-attributed candidate crash; no publication |
 | 2 | `INVALID_VERIFY` | Invalid verifier/oracle/command/stale brief/procedure; no candidate backtrack or publication |
 | 3 | Controller `NOT_RUN`; no fabricated marker | `authoritative execution did not complete`: unavailable backend/environment or external/unresolved crash/signal/timeout/backend limitation; no fallback, candidate repair, or publication |
@@ -437,8 +437,8 @@ between variants invalidates the suite. Test changes follow section 1: any permi
 repair discards earlier outcomes, fixes a new tested test hash, and reruns the complete suite.
 No mixed-suite publication is permitted.
 
-Only after all variants pass does independent Verify finish the route/source audit using its loaded
-route checklist. Verify records `audited_operator_sha256` and `audited_test_sha256` from the bytes
+Only after all applicable variant gates pass does independent Verify finish the route/source audit
+using its loaded route checklist. Verify records `audited_operator_sha256` and `audited_test_sha256` from the bytes
 actually read and requires them to equal the tested hashes; the controlling publisher only checks
 that completion and identity. An audit/source/test mismatch is invalid verification. Never combine
 variants, audit results, or publication bytes from different candidate or test hashes.
@@ -453,9 +453,9 @@ publication like any other source-contract disagreement.
 
 Immediately before publication, the parent rehashes temp `operator.py` and `test_operator.py` and
 requires `tested_operator_sha256` and `tested_test_sha256`. Publication uses only the parent-side
-tested-hash sibling-temp protocol in the Verify SKILL; Verify-child never publishes. Any non-PASS
-variant result, unsupported marker, missing raw process result, AC/audit failure, source mismatch,
-test mismatch, destination change, or detected child user-output write blocks publication.
+tested-hash sibling-temp protocol in the Verify SKILL; Verify-child never publishes. Any unresolved
+non-PASS variant result, unsupported marker, missing raw process result, AC/audit failure, source
+mismatch, test mismatch, destination change, or detected child user-output write blocks publication.
 
 Retry and quarantine follow section 1. Candidate-only repair keeps brief/test byte-identical and
 reruns the full frozen suite. Structural brief contradiction returns to Design before a new

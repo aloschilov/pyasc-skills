@@ -80,10 +80,10 @@ API details and does not permit launching before profiler setup:
 
 For each warmup or measured launch:
 
-1. Before every launch, poison every required `new_output` payload and restore all mutable
-   tensors to those initial values in the same supplied storage, once per underlying storage per
-   restore event as the harness specifies; do not replace it. Complete the restore and its device
-   synchronization **outside the measured interval**.
+1. Apply harness §7's preparation in its required order: restore all mutable tensors once per
+   underlying storage in the same supplied storage, then poison every required `new_output` payload
+   as its last write. Complete restoration, poison, and device synchronization **outside the
+   measured interval**, with no restore between poison and launch.
 2. Invoke only the candidate's keyword-only `launch`. Do not directly invoke a JIT kernel, call
    candidate-owned profiling, or use `asctile.autotune` as a correctness or measurement oracle.
 3. Use the probed installed NPU synchronization operation to synchronize all work belonging to
@@ -185,9 +185,10 @@ measurement from a device-task-only scope.
 ## 5. Scoped evidence and validation boundary
 
 Only correct output/guard observations and comparable raw task records can support measured
-performance. Performance PASS additionally requires comparable measured evidence for every
-required variant and the exact scope above. An invalid Verify procedure produces
-`INVALID_VERIFY`/exit 2 and requires a fresh valid run before any scoped delivery or publication.
+performance. Performance PASS requires comparable evidence for every variant with requested
+measurement and the exact scope above; `not_applicable` instead retains its pre-bound
+`scope=correctness` without `--measure`. An invalid Verify procedure produces `INVALID_VERIFY`/exit
+2 and requires a fresh valid run before any scoped delivery or publication.
 Retryable inconclusive measurement produces `MEASUREMENT_UNSATISFIED`/exit 4 and repeats only the
 measurement operation under the brief's explicit policy with unchanged candidate, test, and brief.
 After the task policy, mandatory performance stops without publication. Correctness-only delivery

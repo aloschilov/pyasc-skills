@@ -96,8 +96,9 @@ to a previously demonstrated operator. Revalidate uncovered dtype/shape/profile 
 
 ## Source, specialization, and observation audit
 
-For each variant, reconcile `operator.py` source constants, literal tables, and runtime
-derivations with the actual compiled specialization and observable test output for:
+For compiled variants, reconcile `operator.py` source constants, literal tables, and runtime
+derivations with that specialization; for runtime verification, also reconcile observable test
+output for:
 
 - grid/launch bounds and kernel use of `asctile.block_num()`/`block_idx()`;
 - actual tile family/shapes, loop nesting/order, `unroll_factor`, `gm_barrier` where
@@ -105,16 +106,16 @@ derivations with the actual compiled specialization and observable test output f
 - `vf_fusion`, `reuse_alloc`, `cv_ratio`, per-tensor `l2_cache`, and all other options;
 - complete `ConstExpr` set vs runtime scalars, dtype/internal accumulation, seed and draw
   order, cache directory and truthful cache-warm state;
-- identical declared initial tensors, kernel, grid, tile and options for warmup correctness
-  and every brief-declared measured launch. The selected backend test restores all mutable
-  values outside the measured interval and checks warmup and every measured output against
-  the single-launch oracle before restoration. Raw measurement follows the task contract,
-  never a route-fixed count or threshold.
-- attempted and real launches observed through the harness-owned validated observation path against
-  the JIT call sites that `launch` reaches for the variant. An attempt in a declared zero-launch
-  variant is a candidate contract failure; a declared-launch variant without an observed real
-  launch is host-side substitution of the UB-compute route. The harness owns detector validity and
-  its unknown-variant control; this checklist adds no copy of them.
+- For runtime verification, use identical declared initial tensors, kernel, grid, tile and options
+  for warmup and measured launches; follow the harness's restore → poison → synchronize preparation
+  and check every output against the single-launch oracle before restoration. Raw measurement
+  follows the task contract, never a route-fixed count or threshold.
+- For runtime verification, compare attempted and real launches observed through the harness-owned
+  validated observation path with the JIT call sites that `launch` reaches for the variant. An
+  attempt in a declared zero-launch variant is a candidate contract failure; a declared-launch
+  variant without an observed real launch is host-side substitution of the UB-compute route. The
+  harness owns detector validity and its unknown-variant control; this checklist adds no copy of
+  them.
 
 A candidate-caused disagreement among source values, actual specialization, and observable
 behavior is `VERIFY_CANDIDATE_FAIL`/exit 1. A tested-source hash mismatch or missing/stale

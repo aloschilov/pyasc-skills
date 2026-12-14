@@ -67,7 +67,7 @@ temp is never inside `<user-output>`; `<user-output>` is never inside session te
 session temp or a disjoint directory under `/tmp`; do not use `<CWD>/.tmp` when the CWD is
 `<user-output>`.
 
-Only the parent adds `operator.py` to `<user-output>` after a supported full-suite PASS, complete AC
+Only the parent adds `operator.py` to `<user-output>` after a supported full-suite PASS, applicable AC
 coverage, and passing tool audits. Candidate failure,
 a targeted question, `INVALID_VERIFY`, `NOT_RUN`, `VALIDATION_ONLY`, mandatory
 `MEASUREMENT_UNSATISFIED`, missing overwrite permission, and every unsupported scope leave existing
@@ -179,13 +179,11 @@ negative comparator controls, and the independent oracle. `BRIEF_SHA256` binds t
 bytes; `REQUESTED_BACKEND` binds the selected backend. Runtime performs only the stale-byte check
 and never parses Markdown as serialized data.
 
-The brief declares user-visible operator correctness ACs and their variants in ordinary Markdown.
-Verify-owned detector self-checks are validity prerequisites, not user ACs. The test emits exactly
-`AC_RESULT id=<AC-*> variant=<token> state=<passed|failed>` for each required pair. For an otherwise
-successful suite, the parent compares declarations with raw pairs, rejects an empty correctness set
-or uncovered required variant, and requires exactly one passing line per pair. Compile-only and
-performance use their separate compilation and Performance-contract gates after this boundary.
-Coverage never overwrites an earlier failure. The complete audit rule is in
+The brief declares user-visible operator correctness ACs and their variants in ordinary Markdown;
+Verify-owned detector self-checks are not user ACs. The harness defines `AC_RESULT` reporting and
+the parent's per-process, repeat-complete coverage audit. Compile-only and performance use their
+separate compilation and Performance-contract gates after this boundary. Coverage never overwrites
+an earlier failure. The complete audit rule is in
 [Verify](skills/asctile-verify-operator/SKILL.md).
 
 Retry depends on candidate exposure and contamination, not on a blanket rewrite. Candidate-only
@@ -234,7 +232,7 @@ and the route/source audit.
 
 | Exit | Test-owned marker or controller outcome | Meaning and publication rule |
 |---:|---|---|
-| 0 | `VERIFY_VARIANT_PASS` | Supported requested-scope PASS only; all variants, complete AC coverage, and audits are required before publication |
+| 0 | `VERIFY_VARIANT_PASS` | Supported pre-bound per-variant scope PASS only; all planned processes, applicable AC coverage, and audits are required before publication |
 | 1 | `VERIFY_CANDIDATE_FAIL`, or attributed controller outcome | Valid caught candidate failure or controller-attributed native crash; raw evidence retained, no publication |
 | 2 | `INVALID_VERIFY` | Invalid test/oracle/command/stale brief/procedure; no candidate backtrack or publication |
 | 3 | Controller `NOT_RUN`; no fabricated marker | `authoritative execution did not complete`: unavailable backend/environment or external/unresolved crash/signal/timeout/backend limitation; no fallback, automatic candidate repair, or publication |

@@ -80,10 +80,10 @@ applicable unsupported/`NOT_RUN` outcome. No private handle patch is a universal
 
 For warmup and every repeated launch:
 
-1. Poison every required `new_output` payload and restore every mutable tensor to the declared
-   initial state before the launch and outside any measured interval, restoring each underlying
-   storage once per restore event as the harness specifies; perform any restoration
-   synchronization outside that interval.
+1. Apply harness §7's preparation in its required order: restore every mutable tensor once per
+   underlying storage, then poison every required `new_output` payload as its last write, and
+   synchronize after both outside any measured interval. Never restore again between poison and
+   launch.
 2. Synchronize with `rt.synchronize()`, invoke the complete candidate `launch`, and synchronize
    again. Do not call a JIT kernel directly from the test.
 3. Outside any measured interval, capture all semantic outputs and each observable guarded

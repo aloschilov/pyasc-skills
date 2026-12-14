@@ -58,7 +58,8 @@ same installed-legality and independent-evidence audit.
       creation, GM→L1/L1→L0 A/B load, or `matmul_acc`. A later zero-length output clamp is
       not a substitute. Directed acceptance covers `m_L1>base_m`, `n_L1>base_n`, partial
       first/last and empty trailing sub-tiles, grid>1, and outer/inner K>1; record real
-      compile/runtime evidence rather than source enumeration alone.
+      compilation evidence and, for runtime verification, execution evidence rather than source
+      enumeration alone.
 
 ## Independent memory-capacity checklist
 
@@ -102,8 +103,8 @@ queried active-profile capacities. Either part alone is not `MEMORY_CHECK`.
       direct GM→L0 load and a `pad_value`-only call. Do not accept source comments that
       claim masked Cube operands when the wrapper rejects them.
 - [ ] For the declared static-padded tail family, plain GM→L1 loads use true descriptors
-      and static padded tiles. On the validated simulator path, use the tail GEMM's compiled/
-      runtime correctness and DMA evidence rather than interpreter semantics. Prove that
+      and static padded tiles. For runtime verification on the validated simulator path, use the
+      tail GEMM's runtime correctness and DMA evidence rather than interpreter semantics. Prove that
       each load origin belongs to a real logical tile and that only valid M/N extents are
       stored. Do not infer input-read safety from output guards or numerical correctness
       alone, and do not generalize this simulator evidence to NPU.
@@ -128,9 +129,9 @@ queried active-profile capacities. Either part alone is not `MEMORY_CHECK`.
 
 ## Source, specialization, and observation reconciliation
 
-For each variant, reconcile `operator.py` source constants, literal tables, and runtime
-derivations with the actual compiled specialization, memory metadata, and observable test
-output for all of the following:
+For each compiled variant, reconcile `operator.py` source constants, literal tables, and runtime
+derivations with that specialization and memory metadata; for runtime verification, also reconcile
+observable test output for all of the following:
 
 - [ ] grid/launch bounds, runtime core query, kernel `block_num()`/`block_idx()` use,
       M/N tile ownership, and the actual `m_L1/n_L1/k_L1/base_m/base_n/base_k` values;
@@ -141,11 +142,11 @@ output for all of the following:
       tail padding and output clamp, and per-tensor `l2_cache` policy;
 - [ ] complete `ConstExpr` set versus runtime scalars, actual kernel/compile options,
       seed and operand draw order, cache directory and truthful cache-warm state;
-- [ ] identical input tensors, kernel, grid, tile family, and options for warmup correctness and
-      every measured launch. The selected backend test restores every mutable tensor outside
-      the measured interval and checks warmup and every measured output against the
-      single-launch oracle before restoration. Preserve each variant's observable output even
-      when two variants legitimately share a compiled specialization.
+- [ ] For runtime verification, require identical input tensors, kernel, grid, tile family, and
+      options for warmup correctness and every measured launch. The selected backend test follows
+      the harness's launch preparation and checks warmup and every measured output against the
+      single-launch oracle before restoration. Preserve each variant's observable output even when two variants
+      legitimately share a compiled specialization.
 
 A candidate-caused disagreement among source values, actual specialization, and observable
 behavior is `VERIFY_CANDIDATE_FAIL`/exit 1. A tested-source hash mismatch or missing/stale

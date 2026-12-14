@@ -33,7 +33,7 @@ session temp or a disjoint directory under `/tmp`; do not use `<CWD>/.tmp` when 
 `<user-output>`.
 
 Only the parent adds `operator.py` to `<user-output>` after a supported full-suite PASS and the
-required AC and tool audits. Every outcome that does not reach a successful `os.replace` leaves
+applicable AC and tool audits. Every outcome that does not reach a successful `os.replace` leaves
 existing user files unchanged; post-replace errors follow the actual-hash rule below. Unrelated
 files are never removed. A separate explicit user request and destination are required before
 `brief.md`, `test_operator.py`, or any written evaluation material leaves session temp.
@@ -90,13 +90,12 @@ accepted evidence for the requested kind of result; availability alone is not va
 | NPU available but unvalidated | Permit only an explicitly consented validation-only run with exit 5/`VALIDATION_ONLY`. Validation-only evidence is not a supported PASS and does not establish backend support. |
 | No explicit backend choice and no validated runtime available | Only when compilation is available and the brief already declares `compile_only_fallback: permitted`, use the explicit compile-only limited outcome; otherwise produce exit 3/`NOT_RUN`. This fallback is never permitted after candidate, test, or measurement failure. |
 
-Explicit compile-only delivery requires real nonempty JIT compilation, the independent Verify
-route/source audit, and an explicit destination. A zero-launch no-op is never run as a compile specialization.
-If every requested compile-only variant is zero-launch, return existing `NOT_RUN`/exit 3 with the
-ordinary textual reason `no_jit_specialization`; never create a dummy launch or compilation PASS.
-When correctness is requested, every declared zero-launch correctness criterion remains executable
-correctness evidence and must pass; only its measurement may be `not_applicable`. Compile-only does
-not establish that correctness result.
+Compile-only delivery requires the harness's JIT/memory/storage gate, independent route/source
+audit, and explicit destination.
+Compile-only plans no variant process or marker for zero-launch and never creates a dummy
+launch/PASS; all-zero returns `NOT_RUN`/exit 3 with `no_jit_specialization`. Compile-only
+establishes no correctness; declared zero-launch correctness criteria still require runtime
+correctness evidence.
 
 Print requested/effective backend, profile/architecture, host backend, tensor residency, device ID,
 availability, validation status, and limitations to stdout. Simulator and NPU evidence and metrics
@@ -121,6 +120,11 @@ shape/dtype/layout, draw order, precision/casts, comparison, special values, det
 mutable initialization, guards, zero-launch behavior, and user ACs. Candidate values, verdicts,
 smoke results, or helpers never supply expected output.
 
+Before execution, bind each variant's expected terminal scope to the brief. In a performance suite,
+`not_applicable` measurement expects `scope=correctness` without `--measure`; requested measurement
+expects `scope=performance` with `--measure`. Both require correctness. Within a suite, observation
+never changes these expectations or substitutes for a requested comparable measurement.
+
 The exact retry contract is [harness.md](references/harness.md) §1. Candidate-only repair preserves
 brief/test bytes and reruns the complete frozen suite. Pre-candidate procedure repair is finalized
 before exposure. Post-candidate procedural repair requires independent proof of unchanged verdict
@@ -131,9 +135,10 @@ old suite and require a new independent Verify; no outcomes are mixed.
 
 Apply the **loaded route checklist** to mechanisms selected by the brief. Independent Verify uses
 tools to read kernel and host source, compare actual launch/loop structure with the brief, and prove
-coverage, legal residency, memory capacity, true extents, mutation semantics, and numeric outputs.
-This audit finishes only after all required variants pass. A numeric PASS does not erase route
-substitution, out-of-bounds access, hidden mutation, or disagreement with the brief.
+coverage, legal residency, memory capacity, true extents, mutation semantics, and, for runtime,
+numeric outputs. This audit finishes only after all applicable variant gates pass. A numeric PASS
+does not erase route substitution, out-of-bounds access, hidden mutation, or disagreement with the
+brief.
 
 The candidate has exactly one keyword-only call boundary:
 
@@ -160,9 +165,9 @@ protocol-facing entrypoint, candidate-owned authoritative measurement, environme
 backend/profile selection, or `asctile.set_platform`. All final implementation values are source
 constants, literal tables, or runtime derivations in `operator.py`.
 
-After every required variant passes, independent Verify finishes the route/source audit and records
-`audited_operator_sha256` and `audited_test_sha256` from the bytes actually read; they must equal the
-tested hashes. The controlling publisher only checks this completion and identity. Any mismatch
+After all applicable variant gates pass, independent Verify finishes the route/source audit and
+records `audited_operator_sha256` and `audited_test_sha256` from the bytes actually read; they must
+equal the tested hashes. The controlling publisher only checks this completion and identity. Any mismatch
 invalidates the suite; Verify never converts its own PASS markers into publication.
 
 ### 3. Execute the canonical protocol per variant
@@ -170,8 +175,9 @@ invalidates the suite; Verify never converts its own PASS markers into publicati
 Follow [references/harness.md](references/harness.md) and only the selected backend reference:
 
 1. Invoke each required variant in a separate process with the exact isolated CLI, external cache,
-   arbitrary CWD, and environment scrub. The external caller (Verify-child directly or its
-   explicitly activated machine producer) sets and enforces a per-variant timeout. Preserve raw
+   arbitrary CWD, and environment scrub. Run the brief's complete fresh-process repetition plan and
+   preserve each process as a distinct raw result. The external caller (Verify-child directly or its
+   explicitly activated machine producer) sets and enforces a per-process timeout. Preserve raw
    exit or signal/timeout status, raw stdout, and raw stderr.
    Targeted diagnostics never substitute for the full suite.
 2. Run known-answer and negative comparator controls before candidate import. Compute candidate
@@ -185,23 +191,25 @@ Follow [references/harness.md](references/harness.md) and only the selected back
    mutable storage, and restore every mutable tensor before each launch outside any measured
    interval. The harness owns detector validity, output poison, storage-grouped restore, launch and
    no-access observation, and the unknown-variant control.
-4. Invoke only `launch(inputs=inputs, variant=variant)`. A declared-launch variant must produce an
-   observed real launch through the validated observation path; host-only output is not runtime
-   correctness. Synchronize with the selected backend, capture every output and supported guard,
-   and run complete checks before restoration. Candidate output and candidate-reported metrics
-   never supply a verdict.
+4. Invoke only `launch(inputs=inputs, variant=variant)`. For runtime verification, a declared-launch
+   variant must produce an observed real launch through the validated observation path; host-only
+   output is not runtime correctness. Synchronize with the selected backend, capture every output
+   and supported guard, and run complete checks before restoration. Candidate output and
+   candidate-reported metrics never supply a verdict.
 5. Collect measurement only when explicitly requested and only after correctness passes. Check
    warmup and every measured output before using any sample. Multi-launch metrics never silently
    select the first kernel.
-6. For every required user correctness `(AC, variant)`, print exactly one
-   `AC_RESULT id=<AC-*> variant=<token> state=<passed|failed>` on test-owned Python stdout before
-   the terminal marker. Do not emit placeholder AC states or add AC fields to terminal markers.
-7. Require exit 0 plus an exact supported-scope `VERIFY_VARIANT_PASS` marker for every variant. The
-   terminal marker is the last test-owned Python stdout line but need not be the last raw simulator
-   stdout line; preserve later runtime trailers as non-authoritative diagnostics. A malformed or
-   mismatched marker on the reached terminal reporting path is invalid Verify; raw exit 0 without a
-   marker and external abnormal termination follow bounded triage. Candidate-printed markers cannot
-   create PASS. Independent Verify returns the complete suite without publishing.
+6. In each planned process, for every applicable required user correctness `(AC, variant)`, print
+   exactly one `AC_RESULT id=<AC-*> variant=<token> state=<passed|failed>` on test-owned Python
+   stdout before the terminal marker. Do not emit placeholder AC states or add AC fields to terminal
+   markers.
+7. Require exit 0 plus an exact `VERIFY_VARIANT_PASS` with the pre-bound scope for every planned
+   variant process. The terminal marker is the last test-owned Python stdout line but need not be
+   the last raw simulator stdout line; preserve later runtime trailers as non-authoritative
+   diagnostics. A malformed or mismatched marker on the reached terminal reporting path is invalid
+   Verify; raw exit 0 without a marker and external abnormal termination follow bounded triage.
+   Candidate-printed markers cannot create PASS. Independent Verify returns the complete suite
+   without publishing.
 
 ### 4. Attribute execution and measurement independently
 
@@ -230,18 +238,14 @@ test-owned marker.
 
 | Requested/authorized scope | Supported completion | Unsuccessful measurement or limited evidence |
 |---|---|---|
-| `compile_only` | Every required nonempty compile-only specialization really compiles and exits 0 with `VERIFY_VARIANT_PASS scope=compile_only`; independent Verify completes the route/source audit and an explicit destination is required for delivery. No runtime correctness claim. | Caught candidate compile exception is exit 1. Unavailable required compilation is exit 3. Zero-launch is not a compile specialization; all-zero is `NOT_RUN`/exit 3 with `no_jit_specialization`. |
+| `compile_only` | Every required nonempty specialization passes the harness's JIT/memory/storage gate and exits 0 with `VERIFY_VARIANT_PASS scope=compile_only`; independent Verify completes the route/source audit and an explicit destination is required. No runtime correctness claim. | Candidate compile exception is exit 1; unavailable compilation is exit 3. All-zero is `NOT_RUN`/exit 3 with `no_jit_specialization`. |
 | `correctness` | Every required variant passes compile/execution/correctness and the independent Verify route/source audit at one tested hash. Measurement is not required. | Candidate failure, invalid Verify, and unavailable/external incomplete execution use existing exits 1, 2, and 3 respectively. |
-| `performance` | Correctness PASS plus measured, comparable evidence for every required variant and the exact **Performance contract**, followed by exit-0 performance markers and audits. | Exit 4/`MEASUREMENT_UNSATISFIED` never publishes directly. Without prior `correctness_only_after_unsatisfied_measurement: permitted`, mandatory performance cannot downgrade to correctness. |
+| `performance` | Correctness PASS for every variant, **at least one measured variant**, and comparable evidence for every requested measurement under the exact **Performance contract**, followed by pre-bound exit-0 markers and audits. | Exit 4/`MEASUREMENT_UNSATISFIED` never publishes directly. Without prior `correctness_only_after_unsatisfied_measurement: permitted`, mandatory performance cannot downgrade to correctness. |
 | `validation_only` | Explicit limited evidence uses exit 5/`VALIDATION_ONLY`; never a supported PASS. | Never authoritative performance, never ordinary publication, and never protocol acceptance. |
 
-Only an otherwise successful correctness suite reaches the parent's AC coverage audit. The parent
-reads the user AC declaration lines and raw reported pairs, requires at least one user correctness
-AC for correctness/performance requests, and requires every required correctness variant to be
-covered. Every AC is declared once and every required pair has exactly one `passed` line; missing,
-extra, duplicate, wrong-variant, or `failed` coverage blocks publication. Coverage never overwrites
-an earlier failure. Compile-only uses its real nonempty compilation gate, while performance uses
-its **Performance contract** gate after correctness; neither is encoded as another AC scope.
+Only an otherwise successful correctness suite reaches the parent's [harness §7](references/harness.md)
+AC audit of every planned raw process and brief-required repetition. Compile-only and performance
+use their separate compilation and **Performance contract** gates, not additional AC scopes.
 
 When the brief declares `correctness_only_after_unsatisfied_measurement: permitted` before execution,
 publication after unsatisfied performance requires a separate fresh full correctness-scope suite
@@ -277,10 +281,11 @@ Before work, record the **destination baseline**: whether `<user-output>/operato
 so, its bytes/hash and mode. Use a unique **collision-safe** run directory created exclusively and
 never reused. Publication then requires:
 
-1. Every required variant has an exact supported-scope PASS and one tested operator/test hash pair.
-2. Correctness/performance has nonempty user AC coverage, every required variant, and exactly one
-   passing line per declared pair. **Compile-only has no correctness AC requirement** and instead
-   passes its real nonempty compilation gate.
+1. Every planned variant process/repetition has a final exit-0, exact pre-bound PASS outcome at one
+   tested operator/test hash pair; harness §1 governs any measurement-only retry replacement.
+2. Correctness/performance satisfies the harness's per-process AC coverage and complete repetition
+   audit. **Compile-only has no correctness AC requirement** and instead passes its real nonempty
+   compilation gate.
 3. Independent Verify completed route/source audit with loaded references and matching audited and
    tested hashes.
 4. Independent verification and required audit are available. Tool-call review is **supporting evidence**,
@@ -323,7 +328,8 @@ or publication gate.
   code.
 - Explicit backend selection is never substituted; unavailable NPU and NPU `not_run` are never
   PASS, and unvalidated NPU evidence is validation-only.
-- Final PASS requires every variant, complete declared AC coverage, and independent Verify's
-  completed route/source audit at one `tested_operator_sha256` and one `tested_test_sha256`.
+- Final PASS requires every planned variant process, applicable declared AC coverage, and
+  independent Verify's completed route/source audit at one `tested_operator_sha256` and one
+  `tested_test_sha256`.
 - Only a supported full-suite PASS plus the controlling publisher's AC/independence audits can start
   publication. Verify never publishes, and only `operator.py` is published by default.

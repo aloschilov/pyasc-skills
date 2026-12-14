@@ -126,7 +126,7 @@ or special-value behavior, so the public call needs no temp brief or test. The e
 exact two-argument call and shows that the caller supplies each `new_output`. The minimal call
 example must not rely on `import operator`; use `importlib` to load the delivered file under a
 non-shadowing module name, then make the exact two-argument call through that module. Do not
-create a separate usage document. The parent's source audit checks this docstring as a
+create a separate usage document. Independent Verify's source audit checks this docstring as a
 source-audit requirement, not as an executable acceptance criterion.
 
 There is no mandatory `main`, standard script guard, candidate CLI, task/brief/report constant,

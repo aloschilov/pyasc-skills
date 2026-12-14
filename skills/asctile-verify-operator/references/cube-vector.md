@@ -155,23 +155,22 @@ Audit the actual source/lowered specialization, not merely option names.
 
 ## 5. Source, specialization, observation, and defect routing
 
-- [ ] Per variant, reconcile `operator.py` source constants, literal tables, and runtime
-      derivations with the actual compiled specialization, memory metadata, and observable test
-      output for `KernelType`, `cv_ratio`, strategy style, all Split/Join modes,
-      grid/sub-block mapping, Vector operand residency/broadcast, operation order/dtypes,
-      Vector tile shapes, carried state, output extents, `reuse_alloc`/`vf_fusion`, and cache
-      state. The selected backend restores every mutable tensor before warmup and every measured
-      launch outside the interval and checks every output against the single-launch oracle before
-      restoration.
+- [ ] For each compiled variant, reconcile `operator.py` source constants, literal tables, and
+      runtime derivations with that specialization and memory metadata; for runtime verification,
+      also reconcile observable test output for `KernelType`, `cv_ratio`, strategy style, all
+      Split/Join modes, grid/sub-block mapping, Vector operand residency/broadcast, operation
+      order/dtypes, Vector tile shapes, carried state, output extents, `reuse_alloc`/`vf_fusion`,
+      and cache state. Runtime checks warmup and every measured output against the single-launch
+      oracle before restoration.
 - [ ] Output poison, guard observability, storage-grouped snapshot/restore, launch/no-access
-      observation, and the unknown-variant control follow the harness without a copy here. A
-      declared-launch variant requires an observed real launch; host-only output is route
-      substitution and a candidate failure.
-- [ ] Every brief variant, including primary/tail variants when declared, has independent
-      compile/memory, warmup and every measured-output correctness and guard evidence, plus the
-      selected backend's raw measurement and task-contract reproducibility evidence only when
-      the task requests measurement. Numerical success never erases a route, ownership,
-      out-of-bounds, or stale source/specialization defect.
+      observation, and the unknown-variant control follow the harness without a copy here. For
+      runtime verification, a declared-launch variant requires an observed real launch; host-only
+      output is route substitution and a candidate failure.
+- [ ] Every brief variant, including primary/tail variants when declared, has applicable
+      independent compile/memory evidence; runtime verification adds warmup and every
+      measured-output correctness and guard evidence, plus the selected backend's raw measurement
+      and task-contract reproducibility evidence only when the task requests measurement. Numerical success never
+      erases a route, ownership, out-of-bounds, or stale source/specialization defect.
 
 A candidate-caused disagreement among source values, actual specialization, and observable
 behavior is `VERIFY_CANDIDATE_FAIL`/exit 1. A tested-source hash mismatch or missing/stale
