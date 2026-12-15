@@ -24,7 +24,10 @@ Two residency structures (Design selects; Implement binds the tile values):
     tile. ``tile_cols`` is the segment extent; only the last segment of a row is ragged.
 
 Numerical stability and identities:
-  * softmax subtracts the row max before ``exp``. Pad lanes use ``-inf`` so
+  * softmax subtracts the row max before ``exp``. The resident variant promotes the
+    loaded row to an explicit fp32 working row BEFORE max/exp/sum and casts the
+    normalized result to the output dtype on store; the streaming variant computes
+    in fp32 segments. Pad lanes use ``-inf`` so
     ``exp(-inf - mx) == 0`` contributes nothing to the sum; stores clamp to the true
     extent. The streaming variant is the online single-pass ``(m, s)`` form: the max
     combinator is ``asctile.maximum`` and the running sum is rescaled by
@@ -51,6 +54,8 @@ def softmax_resident(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddres
     """Numerically stable row softmax, whole row block resident (one load/store).
 
     Requires ``tile_cols >= num_cols`` and the resident live set within UB capacity.
+    Computes in an explicit fp32 working row: the loaded row is promoted to fp32
+    BEFORE max/exp/sum, and the normalized result casts to the output dtype on store.
     """
     x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     out_gm = asctile.global_tensor(out_ptr, [num_rows, num_cols])
@@ -65,10 +70,12 @@ def softmax_resident(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddres
             if rr > 0:  # guard the whole body; no empty tile
                 row = asctile.copy_in(x_gm, [r_off, 0], [tile_rows, tile_cols],
                                       real_shape=[rr, num_cols], pad_value=float("-inf"))
-                mx = asctile.reduce_max(row, 1, keep_dims=True)
-                e = asctile.exp(row - mx)  # pad lanes: exp(-inf - mx) == 0
+                rowf = row.to(asctile.float32)  # explicit fp32 working row
+                mx = asctile.reduce_max(rowf, 1, keep_dims=True)
+                e = asctile.exp(rowf - mx)  # pad lanes: exp(-inf - mx) == 0
                 total = asctile.reduce_sum(e, 1, keep_dims=True)
-                asctile.copy_out(e / total, out_gm, [r_off, 0], real_shape=[rr, num_cols])
+                asctile.copy_out((e / total).to(out_gm.dtype), out_gm, [r_off, 0],
+                                 real_shape=[rr, num_cols])
 
 
 @asctile.jit
@@ -142,7 +149,9 @@ def rmsnorm_resident(x_ptr: asctile.GlobalAddress, gamma_ptr: asctile.GlobalAddr
                                     real_shape=[rr, num_cols], pad_value=0)
                 xf = x.to(asctile.float32)
                 rstd = asctile.rsqrt(asctile.reduce_sum(xf * xf, 1, keep_dims=True) / num_cols + epsilon)
-                y = (xf * rstd * gamma.expand_dims(0)).to(x.dtype)
+                # reshape is the locally documented rank change (vector.md); expand_dims
+                # is not locally documented, so gamma becomes [1, tile_cols] via reshape.
+                y = (xf * rstd * gamma.reshape([1, tile_cols])).to(x.dtype)
                 asctile.copy_out(y, out_gm, [r_off, 0], real_shape=[rr, num_cols])
 
 
@@ -184,5 +193,6 @@ def rmsnorm_streaming(x_ptr: asctile.GlobalAddress, gamma_ptr: asctile.GlobalAdd
                     blk = asctile.copy_in(x_gm, [r_off, c_off], [tile_rows, tile_cols],
                                           real_shape=[rr, cw], pad_value=0)
                     g = asctile.copy_in(g_gm, [c_off], [tile_cols], real_shape=[cw])
-                    y = (blk.to(asctile.float32) * rstd * g.expand_dims(0)).to(blk.dtype)
+                    # documented reshape rank change (vector.md), not expand_dims
+                    y = (blk.to(asctile.float32) * rstd * g.reshape([1, tile_cols])).to(blk.dtype)
                     asctile.copy_out(y, out_gm, [r_off, c_off], real_shape=[rr, cw])

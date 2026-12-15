@@ -24,8 +24,11 @@ Combinator and identity rule (the heart of a correct streaming reduction):
     ``asctile.minimum``; PRODUCT — identity ``1``, combine by multiplication. Adapt
     the sum/max bodies below by swapping the combinator AND the identity together.
 
-Every accumulator is fp32 here (promote fp16/bf16 inputs with ``.to(asctile.float32)``
-where the precision contract requires it) and cast to the output dtype on store.
+SUM inputs are promoted to fp32 BEFORE ``reduce_sum`` (``blk.to(asctile.float32)``)
+so the actual accumulation — not just the accumulator variable — is fp32; the axis
+``reduce_sum`` path accepts int32/int64/fp32 (vector.md), so fp16/bf16 inputs must be
+promoted before reducing. Results cast to the output dtype on store. MAX partials are
+exact in the input dtype and combine into an fp32 accumulator.
 Padded lanes carry the consuming reduction's identity so they are arithmetically
 inert; the clamped ``real_shape`` store excludes any pad column from the output.
 
@@ -57,7 +60,9 @@ def reduce_sum_last(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddress
     """Sum the last axis of ``[num_rows, num_cols]`` -> ``[num_rows]``.
 
     ``cols_fit=1``: the whole row fits one tile (single load). ``cols_fit=0``: stream
-    column tiles and combine partial sums by ADDITION from identity 0. Narrow rows
+    column tiles and combine partial sums by ADDITION from identity 0. Inputs are
+    promoted to fp32 BEFORE every ``reduce_sum`` so the accumulation itself is fp32;
+    the result casts to the output dtype on store. Narrow rows
     (``num_cols`` below one 32-byte unit) still reduce correctly here because the
     aligned ``tile_cols`` pad columns carry 0; a contiguous 1-D load + ``reshape`` is
     a legal byte-saving alternative for sub-unit rows (see vector.md).
@@ -76,7 +81,8 @@ def reduce_sum_last(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddress
             if cols_fit:
                 blk = asctile.copy_in(in_gm, [r_off, 0], [tile_rows, tile_cols],
                                       real_shape=[tile_rows, num_cols], pad_value=0)
-                asctile.copy_out(asctile.reduce_sum(blk, 1).to(out_gm.dtype), out_gm, [r_off])
+                asctile.copy_out(asctile.reduce_sum(blk.to(asctile.float32), 1).to(out_gm.dtype),
+                                 out_gm, [r_off])
             else:
                 acc = asctile.full([tile_rows], 0, dtype=asctile.float32)  # additive identity
                 for j in asctile.range(asctile.ceildiv(num_cols, tile_cols)):
@@ -84,15 +90,15 @@ def reduce_sum_last(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddress
                     cw = min(tile_cols, num_cols - c_off)
                     blk = asctile.copy_in(in_gm, [r_off, c_off], [tile_rows, tile_cols],
                                           real_shape=[tile_rows, cw], pad_value=0)
-                    acc = acc + asctile.reduce_sum(blk, 1).to(asctile.float32)  # SUM combinator
+                    acc = acc + asctile.reduce_sum(blk.to(asctile.float32), 1)  # SUM combinator, fp32 accumulation
                 asctile.copy_out(acc.to(out_gm.dtype), out_gm, [r_off])
         if tail > 0:  # ragged row tail: masked load + clamped store
             r_off = base + n_full * tile_rows
             if cols_fit:
                 blk = asctile.copy_in(in_gm, [r_off, 0], [tile_rows, tile_cols],
                                       real_shape=[tail, num_cols], pad_value=0)
-                asctile.copy_out(asctile.reduce_sum(blk, 1).to(out_gm.dtype), out_gm,
-                                 [r_off], real_shape=[tail])
+                asctile.copy_out(asctile.reduce_sum(blk.to(asctile.float32), 1).to(out_gm.dtype),
+                                 out_gm, [r_off], real_shape=[tail])
             else:
                 acc = asctile.full([tile_rows], 0, dtype=asctile.float32)
                 for j in asctile.range(asctile.ceildiv(num_cols, tile_cols)):
@@ -100,7 +106,7 @@ def reduce_sum_last(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddress
                     cw = min(tile_cols, num_cols - c_off)
                     blk = asctile.copy_in(in_gm, [r_off, c_off], [tile_rows, tile_cols],
                                           real_shape=[tail, cw], pad_value=0)
-                    acc = acc + asctile.reduce_sum(blk, 1).to(asctile.float32)
+                    acc = acc + asctile.reduce_sum(blk.to(asctile.float32), 1)
                 asctile.copy_out(acc.to(out_gm.dtype), out_gm, [r_off], real_shape=[tail])
 
 
@@ -166,8 +172,10 @@ def reduce_sum_axis0(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddres
     """Sum axis 0 of ``[num_rows, num_cols]`` -> ``[num_cols]`` (single-owner strips).
 
     Each worker owns a contiguous COLUMN strip; rows stream serially inside it and
-    partial column sums combine by ADDITION from identity 0. One owner per output
-    column => plain clamped stores, deterministic, no atomics or pre-filled output.
+    partial column sums combine by ADDITION from identity 0. Inputs are promoted to
+    fp32 BEFORE every ``reduce_sum`` so the accumulation itself is fp32; the result
+    casts to the output dtype on store. One owner per output column => plain clamped
+    stores, deterministic, no atomics or pre-filled output.
     """
     in_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     out_gm = asctile.global_tensor(out_ptr, [num_cols])
@@ -185,7 +193,7 @@ def reduce_sum_axis0(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddres
                 rr = min(tile_rows, num_rows - r * tile_rows)
                 blk = asctile.copy_in(in_gm, [r * tile_rows, c_off], [tile_rows, tile_cols],
                                       real_shape=[rr, tile_cols], pad_value=0)
-                acc = acc + asctile.reduce_sum(blk, 0).to(asctile.float32)  # SUM combinator
+                acc = acc + asctile.reduce_sum(blk.to(asctile.float32), 0)  # SUM combinator, fp32 accumulation
             asctile.copy_out(acc.to(out_gm.dtype), out_gm, [c_off])
         if tail > 0:  # ragged column tail: clamped store
             c_off = c_base + n_full * tile_cols
@@ -194,7 +202,7 @@ def reduce_sum_axis0(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddres
                 rr = min(tile_rows, num_rows - r * tile_rows)
                 blk = asctile.copy_in(in_gm, [r * tile_rows, c_off], [tile_rows, tile_cols],
                                       real_shape=[rr, tail], pad_value=0)
-                acc = acc + asctile.reduce_sum(blk, 0).to(asctile.float32)
+                acc = acc + asctile.reduce_sum(blk.to(asctile.float32), 0)
             asctile.copy_out(acc.to(out_gm.dtype), out_gm, [c_off], real_shape=[tail])
 
 
@@ -245,10 +253,17 @@ def broadcast_vector(src_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddr
                      axis: asctile.ConstExpr[int]):
     """Broadcast a 1-D vector along ``axis`` of the ``[out_rows, out_cols]`` output.
 
-    ``axis=1``: vector on the last (replicated-inner) axis, one value per row.
-    ``axis=0``: vector on the first axis, one value per column. The source is read
-    within its exact extent (no read pad); the store tail is clamped with
-    ``real_shape``. The tile inner dimension stays 32-byte aligned.
+    Caller contract (bind these at the call site; the body does not re-check them):
+      * ``axis=1 requires vec_len == out_rows`` — one value per row, replicated
+        across columns; the source is read at the row offset.
+      * ``axis=0 requires vec_len == out_cols`` — one value per column, replicated
+        down rows; the source load reads the whole vector extent.
+      * ``tile_cols >= out_cols`` so the store ``real_shape=[real_rows, out_cols]``
+        cannot exceed the static local shape ``[tile_rows, tile_cols]`` and no
+        output column is omitted.
+
+    The source is read within its exact extent (no read pad); the store tail is
+    clamped with ``real_shape``. The tile inner dimension stays 32-byte aligned.
     """
     src_gm = asctile.global_tensor(src_ptr, [vec_len])
     out_gm = asctile.global_tensor(out_ptr, [out_rows, out_cols])
@@ -261,13 +276,15 @@ def broadcast_vector(src_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddr
             r_off = base + i * tile_rows
             real_rows = min(tile_rows, end - r_off)
             if real_rows > 0:  # guard: no tile starts past the clamped end
+                # broadcast_to takes a single list shape — the locally applied form
+                # (references/cube-vector.md: bias_ub...broadcast_to([half_m, base_n])).
                 if axis == 1:
                     v = asctile.copy_in(src_gm, [r_off], [tile_rows], real_shape=[real_rows])
-                    blk = v.reshape([tile_rows, 1]).broadcast_to(tile_rows, tile_cols)
+                    blk = v.reshape([tile_rows, 1]).broadcast_to([tile_rows, tile_cols])
                     asctile.copy_out(blk, out_gm, [r_off, 0], real_shape=[real_rows, out_cols])
                 else:
                     v = asctile.copy_in(src_gm, [0], [tile_cols], real_shape=[min(tile_cols, out_cols)])
-                    blk = v.reshape([1, tile_cols]).broadcast_to(tile_rows, tile_cols)
+                    blk = v.reshape([1, tile_cols]).broadcast_to([tile_rows, tile_cols])
                     asctile.copy_out(blk, out_gm, [r_off, 0], real_shape=[real_rows, out_cols])
 
 
@@ -283,6 +300,11 @@ def broadcast_scalar(src_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddr
     src_gm = asctile.global_tensor(src_ptr, [1])
     out_gm = asctile.global_tensor(out_ptr, [out_len])
     scalar = asctile.copy_in(src_gm, [0])
+    # NOTE: ``asctile.full([tile], scalar)`` with a LocalTensor-valued ``scalar`` is
+    # upstream-applied but NOT locally documented/executable in this repo's references.
+    # Early compile-probe this exact form on the installed package and revalidate it
+    # before adapting; if the probe rejects it, re-query the installed fill/broadcast
+    # API for a documented substitute rather than guessing one.
     slab = tile * iters
     base = (asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()) * slab
     end = min(base + slab, out_len)

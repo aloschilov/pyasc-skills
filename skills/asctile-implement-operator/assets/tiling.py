@@ -103,9 +103,11 @@ def ub_tile_elems(ub_bytes: int, reserve: int, itemsize: int, live: int,
 
     ``budget = ub_bytes - reserve``; one element costs ``itemsize * live * buffers``
     bytes across all simultaneously live tensors and ping-pong buffers. The result
-    is aligned down to ``unit`` (default: elements per 32-byte unit) and floored at
-    one unit. ``live`` counts every distinct live UB tensor (inputs + outputs +
-    temporaries); ``buffers`` is the buffering depth justified by the loop structure.
+    is aligned down to ``unit`` (default: elements per 32-byte unit). Raises
+    ``ValueError`` when not even one aligned ``unit`` fits the budget — the minimum
+    never exceeds the hard budget. ``live`` counts every distinct live UB tensor
+    (inputs + outputs + temporaries); ``buffers`` is the buffering depth justified
+    by the loop structure.
     """
     _require_positive("ub_bytes", ub_bytes)
     if not isinstance(reserve, int) or reserve < 0:
@@ -119,7 +121,11 @@ def ub_tile_elems(ub_bytes: int, reserve: int, itemsize: int, live: int,
     unit = elems_per_align_unit(itemsize) if unit is None else unit
     _require_positive("unit", unit)
     per_elem = itemsize * live * buffers
-    return max(unit, align_down(budget // per_elem, unit))
+    aligned = align_down(budget // per_elem, unit)
+    if aligned < unit:
+        raise ValueError(f"UB budget {budget} fits no aligned {unit}-element tile "
+                         f"(one unit needs {unit * per_elem} bytes)")
+    return aligned
 
 
 def contiguous_schedule(total: int, ub_cap: int, unit: int, uf: int, grid: int,
@@ -134,9 +140,11 @@ def contiguous_schedule(total: int, ub_cap: int, unit: int, uf: int, grid: int,
       tile grows below the heuristic floor;
     * ``iters`` is a multiple of ``uf`` with at least ``MIN_OUTER_GROUPS`` groups
       (initial heuristic) so the uniform planned loop bound needs no clamp;
-    * ``tile`` is aligned to ``unit`` and capped by ``ub_cap`` (the hard UB ceiling);
-    * the 256-byte floor (``MIN_TILE_UNITS * unit`` or explicit ``min_tile``) is an
-      initial heuristic that yields to ``ub_cap`` when they conflict.
+    * ``tile`` is aligned to ``unit`` and capped by ``align_down(ub_cap, unit)``
+      (the hard UB ceiling); ``ValueError`` when ``ub_cap`` fits no aligned unit;
+    * the 256-byte floor (``MIN_TILE_UNITS * unit`` or explicit ``min_tile``,
+      aligned up to ``unit``) is an initial heuristic that yields to ``ub_cap``
+      when they conflict.
 
     Invariant: ``active * tile * iters >= total``, ``1 <= active <= grid``,
     ``iters % uf == 0``, ``tile % unit == 0``, ``tile <= ub_cap``. Zero/negative
@@ -150,8 +158,12 @@ def contiguous_schedule(total: int, ub_cap: int, unit: int, uf: int, grid: int,
     heuristic_floor = max(unit, min_tile if min_tile is not None else MIN_TILE_UNITS * unit)
     if min_tile is not None:
         _require_positive("min_tile", min_tile)
-    cap = ub_cap
-    floor = min(heuristic_floor, cap)  # heuristic floor never exceeds the hard ceiling
+    cap = align_down(ub_cap, unit)  # hard ceiling, aligned: tile=cap must stay legal
+    if cap < unit:
+        raise ValueError(f"ub_cap {ub_cap} fits no aligned {unit}-element tile")
+    # heuristic floor never exceeds the hard ceiling and stays aligned (cap is a
+    # multiple of unit, so align_up of anything <= cap cannot pass cap)
+    floor = align_up(min(heuristic_floor, cap), unit)
     groups = max(uf * MIN_OUTER_GROUPS, uf)
     tile = align_up(max(1, ceildiv(total, grid * groups)), unit)
     if tile > cap:  # capacity ceiling reached -> more iterations (keep uf divisibility)
@@ -219,7 +231,8 @@ def cube_base_k(l0a_bytes: int, l0b_bytes: int, base_m: int, base_n: int,
     A slice ``[base_m, base_k]`` costs ``base_m * base_k * itemsize`` in L0A; B slice
     ``[base_k, base_n]`` costs ``base_k * base_n * itemsize`` in L0B. Each bank is
     budgeted independently with its own live-copy count; ``base_k`` is the aligned
-    minimum of the two per-bank K limits, floored at one ``unit``.
+    minimum of the two per-bank K limits. Raises ``ValueError`` when one ``unit``
+    of K does not fit a bank — the minimum never exceeds the hard budget.
     """
     _require_positive("l0a_bytes", l0a_bytes)
     _require_positive("l0b_bytes", l0b_bytes)
@@ -231,7 +244,11 @@ def cube_base_k(l0a_bytes: int, l0b_bytes: int, base_m: int, base_n: int,
     _require_positive("b_copies", b_copies)
     k_a = l0a_bytes // (a_copies * base_m * itemsize)
     k_b = l0b_bytes // (b_copies * base_n * itemsize)
-    return max(unit, align_down(min(k_a, k_b), unit))
+    k = align_down(min(k_a, k_b), unit)
+    if k < unit:
+        raise ValueError(f"no aligned {unit}-K slab fits the bank budgets "
+                         f"(L0A K limit {k_a}, L0B K limit {k_b})")
+    return k
 
 
 def cube_l1_k(l1_bytes: int, reserve: int, base_m: int, base_n: int,
@@ -241,7 +258,8 @@ def cube_l1_k(l1_bytes: int, reserve: int, base_m: int, base_n: int,
     L1 holds the simultaneously live A/B staging tiles: ``live_copies *
     (base_m + base_n) * k_L1 * itemsize`` bytes (initial heuristic ``live_copies=4``
     = two operands x two ping-pong images). The result is a whole multiple of
-    ``base_k``, floored at ``base_k``.
+    ``base_k``; raises ``ValueError`` when a single ``base_k`` slice does not fit
+    the budget — the minimum never exceeds the hard budget.
     """
     _require_positive("l1_bytes", l1_bytes)
     if not isinstance(reserve, int) or reserve < 0:
@@ -254,8 +272,12 @@ def cube_l1_k(l1_bytes: int, reserve: int, base_m: int, base_n: int,
     budget = l1_bytes - reserve
     if budget <= 0:
         raise ValueError(f"L1 budget must be > 0 after reserve, got {budget}")
-    k = budget // (live_copies * (base_m + base_n) * itemsize)
-    return max(base_k, align_down(k, base_k))
+    per_k = live_copies * (base_m + base_n) * itemsize
+    k = align_down(budget // per_k, base_k)
+    if k < base_k:
+        raise ValueError(f"L1 budget {budget} fits no whole base_k={base_k} slice "
+                         f"(one slice needs {base_k * per_k} bytes)")
+    return k
 
 
 def cube_accumulator_fits(l0c_bytes: int, base_m: int, base_n: int, acc_itemsize: int = 4) -> bool:
