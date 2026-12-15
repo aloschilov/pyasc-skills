@@ -21,6 +21,13 @@ or a permission list. Manual `SplitByM` at `cv_ratio=2` is one applied example. 
 available when the brief selects them and the required compile/runtime evidence validates
 the actual mechanism.
 
+For a manual mixed epilogue, read the module assumptions and relevant complete SplitByM/SplitByN
+body in [assets/cube_vector.py](../assets/cube_vector.py); each already contains its complete Cube
+reduction. Add [assets/cube.py](../assets/cube.py) only for a separate relevant mechanism such as
+direct Cube output. These assets are readable adaptation material, not authority: `cube.md`, this
+file, and the installed package decide API/legal questions. Revalidate local assumptions for the actual
+dtype, shape, and active profile; the candidate adapts a body but never imports an asset.
+
 ## Route invariant and output boundary
 
 A `cube_vector` program uses both pipes exactly where its phase graph declares them. Every
@@ -87,15 +94,33 @@ When both AIVs cooperate on one logical output tile, derive the logical task fro
 unit-sensitive indices rather than treating raw AIV `block_idx()` as a second task:
 
 ```python
-start = asctile.block_idx() / asctile.sub_block_num()
-for tile in range(start, tiles_num, asctile.block_num(), unroll_factor=tile_uf):
-    ...
+start = asctile.block_idx() / asctile.sub_block_num()  # sub-block-sensitive block_idx
+step = asctile.block_num()                             # launched logical-task count
+# If the installed block_num() is unit-sensitive instead, keep one unit:
+# step = asctile.block_num() / asctile.sub_block_num()
+for tile in range(start, tiles_num, step, unroll_factor=tile_uf):
+    ...  # enumerate start + i * step for every logical task before adapting
 ```
 
 Launch the grid for logical tasks, **not** `tasks * 2`, and retain `cube.md`'s positive
 launch-bound and tile-coverage rules. Use `sub_block_idx()` only for the local half-tile
 offset (and for a `FullVec*` selector), not to subtract from an already adjusted task
 index. At `cv_ratio=1`, the same-task formula reduces to the ordinary Cube mapping.
+
+Grid-index units are a required installed assumption, not a consequence of the formula. The
+same-task mapping is correct only when `asctile.block_idx()` is **sub-block-sensitive** at
+`cv_ratio=2` — each AIV unit observes its own index, so dividing by `sub_block_num()` collapses
+the two AIVs of one AIC back to one logical task — while `asctile.block_num()` is the **launched
+logical-task count**. If the installed `block_num()` is instead unit-sensitive, start and step
+would be in different units and the step must become
+`asctile.block_num() / asctile.sub_block_num()`. Re-query the installed block/sub-block index
+semantics for the active profile and keep `start` and the step in **one unit**; do not rewrite
+this documented formula blindly.
+
+A coverage proof is required before adapting the traversal: when `tiles_num` is greater than the
+launched logical block count, so the grid-stride loop actually wraps, enumerate
+`start + i * step` for every logical task and show that every output tile is stored exactly once.
+A step that is too large leaves tiles unwritten; a step that is too small stores tiles twice.
 
 For manual distribution, with `half_m = base_m // 2` and `half_n = base_n // 2`:
 
@@ -169,48 +194,35 @@ For one implementation, choose one coherent style for each epilogue dependency c
 Manual and CV are alternatives, not two annotations to stack on one copy. More involved
 independent regions require their own compile evidence.
 
-## Applied manual epilogue and tail-store example
+## Applied manual epilogue and tail-store pattern
 
-After `cube.md`'s complete K reduction has produced `acc` as fp32 `[base_m,base_n]` in
-L0C, the following core pattern uses both AIVs and keeps bias/ReLU on Vector. It assumes
-`base_m` is even and the rank-2 UB store's last dimension satisfies the separate 32-byte
-alignment rule. It is an epilogue fragment, not a replacement for the Cube loop:
+Select the relevant complete body in [assets/cube_vector.py](../assets/cube_vector.py): each pairs
+a complete Cube reduction with plain manual L0C→UB `SplitByM`/`SplitByN`, fp32 bias broadcast,
+fp32 add and ReLU, one final cast, per-shard GM origins, and empty-shard guards. It assumes
+`base_m` is even (SplitByM) or `base_n` divisible by 32 elements (SplitByN), and that the rank-2 UB
+store's last dimension satisfies the separate 32-byte alignment rule. The rules that stay here:
 
-```python
-sb = asctile.sub_block_idx()
-half_m = base_m // 2
-acc_ub = asctile.copy(acc, location=asctile.TensorLocation.UB,
-                      distrib=asctile.DistribMode.SplitByM)
-
-# Both AIVs need the same per-column bias, but only their own row-half result.
-bias_valid = (n - n_off).min(base_n)
-bias_ub = asctile.copy_in(bias_gm, [n_off], [base_n],
-                          asctile.TensorLocation.UB, real_shape=[bias_valid])
-bias_2d = bias_ub.to(asctile.float32).broadcast_to([half_m, base_n])
-y_ub = asctile.relu(acc_ub + bias_2d).to(asctile.float16)
-
-m_sb = m_off + half_m * sb
-if m_sb < m:  # do not emit an empty store for a fully padded sub-block
-    store_m = (m - m_sb).min(half_m)
-    store_n = (n - n_off).min(base_n)
-    asctile.copy_out(y_ub, c_gm, [m_sb, n_off],
-                     real_shape=[store_m, store_n])
-```
-
-`real_shape` without `pad_value` on the UB bias load supplies zero padding, which is the
-additive identity. The Cube operand zero-padding rules remain those in `cube.md`; do not
-move `real_shape`/`pad_value` onto BT/L1/L0A/L0B loads. Every output tile origin must be a
-real logical tile, and any sub-block whose origin is beyond M/N must not store. For
-`SplitByN`, apply the analogous independent clamp to each sub-block's column extent and
-guard an empty column half.
-
-A CV-strategy epilogue is simpler only when no split store needs clamping: pre-stage the
-bias as fp32 broadcast to the **full** `[base_m,base_n]` UB shape, use a plain L0C→UB copy
-inside the region (no `distrib`), apply add→ReLU→cast, and store at `[m_off,n_off]` with no
-`real_shape`. A clamped split tail makes the manual pattern above the safer uniform choice;
-do not silently drop its output clamp to make CV strategy accepted.
+- `real_shape` without `pad_value` on the UB bias load supplies zero padding, which is the
+  additive identity. The Cube operand zero-padding rules remain those in `cube.md`; do not
+  move `real_shape`/`pad_value` onto BT/L1/L0A/L0B loads.
+- Every output tile origin must be a real logical tile, and any sub-block whose origin is beyond
+  M/N must not store. For `SplitByN`, apply the analogous independent clamp to each sub-block's
+  column extent and guard an empty column half, including its bias load.
+- The M/N-versus-K padding rules and both K-divisibility conditions in `cube.md` apply unchanged
+  to a mixed reduction: M/N pad lanes are discarded by the clamped stores, while K pad lanes
+  multiply into real output lanes and require either a revalidated zero contribution on the
+  active profile or both `k_L1` dividing `k` and `base_k` dividing `k_L1`.
+- A CV-strategy epilogue is simpler only when no split store needs clamping: pre-stage the
+  bias as fp32 broadcast to the **full** `[base_m,base_n]` UB shape, use a plain L0C→UB copy
+  inside the region (no `distrib`), apply add→ReLU→cast, and store at `[m_off,n_off]` with no
+  `real_shape`. A clamped split tail makes the manual distribution pattern the safer uniform
+  choice; do not silently drop its output clamp to make CV strategy accepted.
 
 ## Vector numerics, UB shapes, and budgets
+
+- A mixed-route phase that no asset covers is free-synthesized under the canonical
+  [kernel declaration convention](../SKILL.md#kernel-declaration-convention). The complete mixed
+  bodies use bare `range(...)`; load `vector.md` only under the conditional exception above.
 
 - For the applied fp16 GEMM+bias+ReLU numeric contract, preserve the Cube result in
   **fp32** on L0C→UB, convert fp16 bias to fp32, perform `acc + bias` and then ReLU in
@@ -230,6 +242,10 @@ do not silently drop its output clamp to make CV strategy accepted.
 - Rank-2+ UB GM loads/stores require the last local dimension aligned to **32 bytes**
   (16 fp16 or 8 fp32 elements); this is distinct from SplitByN's 32-element constraint.
   `real_shape` rank must equal the local rank and no extent may exceed the local shape.
+- **Independent UB result stores:** establish preservation across successive stores, including the
+  same writer, and physical boundary/guard safety through the final partial line for the active
+  profile. Never pad or replace the exact supplied output storage; logical clamps alone establish
+  neither obligation.
 - Query UB capacity for the selected active profile; **253952 bytes** is only the validated
   Ascend950PR_9599 example. Count all simultaneously live per-AIV tiles: the split/full
   accumulator, every Vector operand/broadcast, live operation/cast intermediates, and any carried

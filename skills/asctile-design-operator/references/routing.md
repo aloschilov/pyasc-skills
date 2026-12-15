@@ -121,6 +121,14 @@ moving a Cube result to UB for a UB operation does use both pipes and therefore 
 `cube_vector`, regardless of whether the operation is called a prologue, epilogue or
 standalone phase.
 
+### Structural pattern comparison
+
+Follow `SKILL.md` step 4 with [patterns.md](patterns.md). Considering every applicable family is
+required; reusing one is conditional on semantics, installed capabilities, and boundaries. Compare
+ownership, residency, boundary behavior, and symbolic parameters before structural synthesis. Free
+synthesis remains ordinary when no family fits. Installed facts stay in
+[feasibility.md](feasibility.md); this comparison adds no API facts or numeric choices.
+
 ## 4. Structural synthesis
 
 The selected brief must make the following concrete without choosing final numeric
@@ -187,7 +195,7 @@ remain open.
 | **Input generation** | Deterministic generator or explicit values, seed, draw order, casts and input domain per variant, with provenance. |
 | **Independent reference and comparison** | Independent oracle math, evaluation precision/order, intermediate and output casts per output; exact/bitwise or approximate comparison and tolerances per output/variant, including special-value rules. |
 | **Mutation and boundaries** | Read-only/new/in-place/accumulate behavior, initialization, ownership, output mapping and restore rules; logical extents, no-access rules, padding identities, partial/empty behavior and guards for every mutable output. Verify supplies every new output; the candidate fills and returns the identical supplied tensor and never allocates a replacement. Existing mutable inputs are restored, not replaced. |
-| **Route and phase graph** | Primary route, decision basis, explicit pipe restrictions, legal alternatives considered, ordered/dependent phases, mechanisms, dataflow/residency, parallelism, launch grouping, inputs/outputs and empty branches. |
+| **Route and phase graph** | Primary route, decision basis including the structural pattern comparison or free synthesis, explicit pipe restrictions, legal alternatives considered, ordered/dependent phases, mechanisms, dataflow/residency, parallelism, launch grouping, inputs/outputs and empty branches. |
 | **Tile constraints and assumptions** | Implement-owned parameter names and symbolic rules; stable unique `constraint_id` values with kind/rule/provenance; evidence basis, assumptions and early probes; Implement-owned numerical/configuration choices without structural ambiguity. |
 | **Requested execution and scope** | Separate device profile, compilation architecture, execution backend, host backend, tensor residency, explicitness, fallback rule and validation limitations; optional compile/correctness-downgrade permissions with safe `forbidden` defaults; performance objective or **Performance: not requested**, plus measurement and comparability rules. |
 
@@ -445,10 +453,13 @@ Never ask about Cube versus Vector, residency, tile sizes, `cv_ratio`, `DistribM
 
 A structural defect can invalidate the route, transfer, output mapping, mutation model,
 or empty-branch behavior. Re-run semantic extraction only for clarified facts, then
-repeat capability query and legal-route enumeration against the original request plus
-the defect evidence. The Design role reissues the complete human brief in full, including
-every dependent section and acceptance link. Preserve constraint IDs whose meanings did not change
-and identify any replaced IDs explicitly. Increment the brief revision. After candidate exposure,
+repeat capability query, legal-route enumeration, and structural-pattern comparison
+against the original request plus the defect evidence. The Design role reissues the
+complete human brief in full, including every dependent section and acceptance link.
+For example, a resident rowwise structure whose actual live set cannot fit may switch
+to streaming, followed by complete re-derivation and reissue rather than a local tile patch.
+Preserve constraint IDs whose meanings did not change and identify any replaced IDs
+explicitly. Increment the brief revision. After candidate exposure,
 the changed brief quarantines the old suite: a new independent Verify derives its test against the
 reissued bytes before candidate exposure rather than merely refreshing `BRIEF_SHA256` in the old
 test.

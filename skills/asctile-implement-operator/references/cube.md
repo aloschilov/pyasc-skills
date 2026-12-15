@@ -11,6 +11,13 @@ These are installed Cube capabilities and applied facts, not an operator registr
 permission list. The brief selects the actual contraction, dataflow, output path, dtypes,
 and variants; revalidate combinations not covered by the applied evidence.
 
+Adaptable reference assets are [assets/cube.py](../assets/cube.py) for a complete Cube-only GEMM
+body and the Cube bank helpers in [assets/tiling.py](../assets/tiling.py). They are reference
+assets — readable adaptation material, not authority: the installed facts in this file and the
+installed package decide every API and legal question, and the asset's explicit assumptions must
+be revalidated for the actual dtype, shape, and active profile. The candidate inlines or adapts
+the body; it never imports an asset.
+
 ## Cube memory model and legal data path
 
 - The canonical operand path is `GM→L1→L0A/L0B`, followed by
@@ -75,72 +82,61 @@ one overflowing choice is not evidence that the brief is structurally infeasible
   must not overwrite a fresh `matmul` result on each iteration or attempt to sum
   separate L0C results with elementwise operations.
 
-## Applied M/N-tiled, K-split GEMM example
+## Applied M/N-tiled, K-split GEMM structure
 
-Use the brief's mapping. For one-output-tile ownership with grid-stride output tiles,
-the following core structure keeps coverage and accumulation explicit. Tile sizes and
-unroll values are `ConstExpr`; `m`, `n`, `k`, tile counts, and offsets are runtime:
+A complete adaptable body for this structure is [assets/cube.py](../assets/cube.py): true GM
+descriptors, static padded local tiles, grid-stride output tiles, nested M/N base sub-tiles, one
+fp32 `zeros_acc` accumulator outside both K loops, `matmul_acc`, and one clamped direct L0C→GM
+store with a single cast. Tile sizes and unroll values are `ConstExpr`; `m`, `n`, `k`, tile
+counts, and offsets are runtime. The rules that make the structure legal stay here:
+
+- **Positive-K examples.** M or N zero gives an empty output and uses the declared zero-launch
+  branch. For M,N positive and K zero, the brief must specify writes of zeros or `relu(bias)` to
+  every output element, never the no-access empty-output branch. Under zero-trip loop semantics the
+  zero-initialized accumulator would remain and the store/epilogue would follow, but zero-extent
+  descriptors, zero-trip JIT lowering, and support for the actual accumulator/epilogue path are
+  unestablished; loop syntax alone is not support evidence. Validate that path or select another legal
+  structure that performs every required write.
+
+- The `m_off < m` and `n_off < n` guards are semantic boundary conditions, not optional
+  stores-only checks: each empty trailing nested sub-tile must skip accumulator creation, every
+  GM→L1 and L1→L0 A/B transfer, every `matmul_acc`, and the store. Equivalent dynamic M/N loop
+  limits are legal only when they exclude those empty origins before any load. Do not assume
+  `m_L1=base_m` or `n_L1=base_n`; directed evidence must cover both `m_L1>base_m` and
+  `n_L1>base_n`, partial first/last sub-tiles, empty trailing sub-tiles, grid>1, and outer/inner
+  K trip counts greater than one.
+- Keep `m_L1`/`n_L1` as whole numbers of base tiles and `k_L1` as a whole number of
+  base-K slices for this regular structure. Derive launch bounds from the same tile equations:
+  `tiles_num=ceildiv(M,m_L1)*ceildiv(N,n_L1)` and use a positive
+  `block_num <= min(Launcher.get_core_num(), tiles_num)`. Kernel iteration must use
+  `asctile.block_num()`/`block_idx()`, never a baked host core count. Every nonempty output tile
+  must be owned once, with no gaps, duplicate stores, or empty out-of-range accesses.
+- Select base M/N/K and the L1 K extent from the brief's dtype, alignment, capacity, and boundary
+  constraints; there is no generic fp16 tile or unroll default. Any divisibility rule belongs to
+  this particular regular structure rather than to every Cube graph. Check all active-profile banks
+  and shrink values when actual consumption requires it.
+- Budget the banks independently with `cube_base_k`, `cube_l1_k`, and `cube_accumulator_fits`
+  from [assets/tiling.py](../assets/tiling.py), passing only the live copies the actual
+  loop/buffering structure justifies.
+
+The tile, launch-bound, and K-extent equations of this structure are:
 
 ```python
-a_gm = asctile.global_tensor(a_ptr, [m, k])
-b_gm = asctile.global_tensor(b_ptr, [k, n])
-c_gm = asctile.global_tensor(c_ptr, [m, n])
 m_blocks = asctile.ceildiv(m, m_L1)
 n_blocks = asctile.ceildiv(n, n_L1)
 tiles_num = m_blocks * n_blocks
-tile_uf, m_uf, n_uf, k_l1_uf, k_l0_uf = double_buffering
-for tile in range(asctile.block_idx(), tiles_num, asctile.block_num(),
-                  unroll_factor=tile_uf):
-    m_tile = (tile // n_blocks) * m_L1
-    n_tile = (tile % n_blocks) * n_L1
-    for i in range(asctile.ceildiv(m_L1, base_m), unroll_factor=m_uf):
-        m_off = m_tile + i * base_m
-        # Nested trailing sub-tiles can be empty when m_L1>base_m or n_L1>base_n.
-        # These guards dominate the entire sub-tile body before any load or accumulator work.
-        if m_off < m:
-            for j in range(asctile.ceildiv(n_L1, base_n), unroll_factor=n_uf):
-                n_off = n_tile + j * base_n
-                if n_off < n:
-                    acc = asctile.zeros_acc([base_m, base_n], dtype=asctile.float32)
-                    for outer_k in range(asctile.ceildiv(k, k_L1), unroll_factor=k_l1_uf):
-                        k_off = outer_k * k_L1
-                        a_l1 = asctile.copy_in(a_gm, [m_off, k_off], [base_m, k_L1],
-                                               asctile.TensorLocation.L1)
-                        b_l1 = asctile.copy_in(b_gm, [k_off, n_off], [k_L1, base_n],
-                                               asctile.TensorLocation.L1)
-                        for inner_k in range(asctile.ceildiv(k_L1, base_k),
-                                             unroll_factor=k_l0_uf):
-                            ka = inner_k * base_k
-                            a_l0 = asctile.copy(a_l1, [0, ka], [base_m, base_k],
-                                                asctile.TensorLocation.L0A)
-                            b_l0 = asctile.copy(b_l1, [ka, 0], [base_k, base_n],
-                                                asctile.TensorLocation.L0B)
-                            asctile.matmul_acc(acc, a_l0, b_l0)
-                    store_m = (m - m_off).min(base_m)
-                    store_n = (n - n_off).min(base_n)
-                    asctile.copy_out(acc.to(asctile.float16), c_gm, [m_off, n_off],
-                                     real_shape=[store_m, store_n])
+block_num = min(Launcher.get_core_num(), tiles_num)  # positive; indexing uses asctile.block_num()
+
+# No out-of-extent K read at either level requires BOTH identities:
+k_l1_divides_k = asctile.ceildiv(k, k_L1) * k_L1 == k
+base_k_divides_k_l1 = asctile.ceildiv(k_L1, base_k) * base_k == k_L1
 ```
 
-The `m_off < m` and `n_off < n` guards are semantic boundary conditions, not optional
-stores-only checks: each empty trailing nested sub-tile must skip accumulator creation, every
-GM→L1 and L1→L0 A/B transfer, every `matmul_acc`, and the store. Equivalent dynamic M/N loop
-limits are legal only when they exclude those empty origins before any load. Do not assume
-`m_L1=base_m` or `n_L1=base_n`; directed evidence must cover both `m_L1>base_m` and
-`n_L1>base_n`, partial first/last sub-tiles, empty trailing sub-tiles, grid>1, and outer/inner
-K trip counts greater than one.
+### Kernel declarations
 
-Keep `m_L1`/`n_L1` as whole numbers of base tiles and `k_L1` as a whole number of
-base-K slices for this regular structure. Derive launch bounds from the same tile equations:
-`tiles_num=ceildiv(M,m_L1)*ceildiv(N,n_L1)` and use a positive
-`block_num <= min(Launcher.get_core_num(), tiles_num)`. Kernel iteration must use
-`asctile.block_num()`/`block_idx()`, never a baked host core count. Every nonempty output tile
-must be owned once, with no gaps, duplicate stores, or empty out-of-range accesses.
-
-Select base M/N/K and the L1 K extent from the brief's dtype, alignment, capacity, and boundary
-constraints; there is no generic fp16 tile or unroll default. Any divisibility rule belongs to
-this particular regular structure rather than to every Cube graph. Check all active-profile banks
-and shrink values when actual consumption requires it.
+Free synthesis follows the canonical [kernel declaration convention](../SKILL.md#kernel-declaration-convention).
+The complete Cube example and bodies use bare `range(..., unroll_factor=...)`; recheck the
+installed `range`, `matmul`, and `matmul_acc` signatures before relying on them.
 
 ### Buffering, loops, and options
 
@@ -208,10 +204,32 @@ single-purpose fusion chain:
   exceed the local tile shape. Iterate only output tiles whose origins are within the
   logical M/N extents; padding does not justify launching an empty tile.
 - For Cube-only GEMM, cast the completed fp32 accumulator to the required GM dtype and
-  call `copy_out` directly from L0C, as in the skeleton. Do not add an L0C→UB hop,
-  `DistribMode`, or `cv_strategy` to this direct path. UB may therefore be unused, but
-  the 253952-byte UB bank is still included in compiler memory diagnostics.
+  call `copy_out` directly from L0C, as in [assets/cube.py](../assets/cube.py). Do not add an
+  L0C→UB hop, `DistribMode`, or `cv_strategy` to this direct path. UB may therefore be unused,
+  but the 253952-byte UB bank is still included in compiler memory diagnostics.
 - Prove both input-read and output-write boundaries in source. Correct values and GM
   output guards do not by themselves prove safe input reads. Encode the actual tail
   mechanism, padded local shapes, valid store extents, and K-loop trip equations per
   variant as source constants, literal tables, or runtime derivations in `operator.py`.
+
+### M/N padding versus K padding
+
+Do not conflate the three padded axes of a static padded local tile:
+
+- **M/N pad lanes in the result** are discarded by clamped `real_shape` stores and do not become
+  logical outputs. That discard does not prove input-read safety or physical store safety; establish both
+  independently for the active profile and exact supplied storage/guards.
+- **K pad lanes are not.** A padded K lane multiplies into real output lanes through
+  `matmul_acc`, so the static-padded family is valid only when out-of-extent K reads contribute
+  zero. No masked Cube load can supply that zero on BT/L1/L0A/L0B, so this is an installed
+  assumption to revalidate on the active profile — not a universal runtime claim and not an NPU
+  guarantee.
+- **The legal alternative removes the out-of-extent K read at both K levels:** `k_L1` dividing
+  `k` **and** `base_k` dividing `k_L1`, i.e. `ceildiv(k, k_L1) * k_L1 == k` and
+  `ceildiv(k_L1, base_k) * base_k == k_L1`. `k_L1` dividing `k` alone is not sufficient: the inner
+  loop still runs `ceildiv(k_L1, base_k)` L0 slices per slab, so a `base_k` that does not divide
+  `k_L1` reads past the staged L1 slab even when the outer GM→L1 load is exactly in extent. Only
+  both conditions together prove that no out-of-extent K read exists at either K level.
+- When the recorded evidence does not cover the K tail of the actual shape, either revalidate the
+  zero-contribution assumption on the active profile with an early probe, or satisfy both
+  divisibility conditions and probe the selected variant.

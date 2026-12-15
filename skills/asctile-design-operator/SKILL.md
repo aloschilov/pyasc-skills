@@ -87,19 +87,28 @@ semantic/route and brief construction, and
    restrictions: when Cube is forbidden, investigate a Vector alternative for a
    contraction instead of refusing from habit or missing examples. Reject a route only
    for a recorded semantic or installed-contract contradiction.
-4. **Synthesize the structure.** Choose a legal route and derive an ordered phase graph,
+4. **Compare structural patterns.** Load [references/patterns.md](references/patterns.md)
+   and identify which computational pattern families apply to the extracted semantics
+   and queried capabilities. Compare their legal structural alternatives — ownership,
+   residency, boundary behavior, and symbolic parameter families — and carry the
+   selected structure and its rationale into the existing **Route and phase graph** and
+   **Tile constraints and assumptions** brief sections; add no new brief headings.
+   Patterns are guidance, not a registry or allowlist: when no family fits, synthesize
+   freely from semantics and installed contracts, and a missing pattern never implies
+   infeasibility. Design reads no Python assets and chooses no final tile/grid numbers.
+5. **Synthesize the structure.** Choose a legal route and derive an ordered phase graph,
    per-tensor dataflow/residency, output paths, ownership and initialization,
    parallelism, tile-family parameter names and constraints, and exact boundary/tail
    behavior. Multi-kernel and multi-phase structures are ordinary structures. Include
    explicit empty/no-op branches and all semantic outputs. Design chooses no final
    tile/grid values and no performance verdict.
-5. **Record basis and assumptions.** Attach provenance to every structural decision and
+6. **Record basis and assumptions.** Attach provenance to every structural decision and
    default. Evidence basis is informational, not a permission gate: a historical example
    can explain a choice but its absence cannot make a request infeasible. Every uncertain
    mechanism that the selected structure relies on gets a minimal early compile probe
    plan with a hypothesis, controls, expected observation, and a legal
    fallback/backtrack action.
-6. **Write the complete brief.** Re-run the feasibility checks against the synthesized
+7. **Write the complete brief.** Re-run the feasibility checks against the synthesized
    structure, then write temporary `brief.md` as ordinary Markdown with `AC-*`
    traceability as specified in [references/routing.md](references/routing.md). All
    structural decisions must be concrete. Only Implement-owned numerical values and
@@ -180,10 +189,12 @@ Refreshing `BRIEF_SHA256` in a previously used test cannot continue the old suit
 ### Structural backtrack
 
 For a structural or brief-contract defect, Design **reissues the complete brief in
-full**. Re-run capability query and route enumeration against the original request,
-user answers, and defect evidence; revise the failed decision and re-derive every
-dependent section. Never patch only the route or one residency rule while leaving a
-stale phase graph or constraints.
+full**. Re-run capability query, route enumeration, and structural-pattern comparison
+against the original request, user answers, and defect evidence; revise the failed
+decision and re-derive every dependent section. Never patch only the route or one
+residency rule while leaving a stale phase graph or constraints. For example, when a
+whole-row resident live set cannot fit, compare and switch to a streaming structure,
+then reissue the complete graph and constraints rather than shrinking the semantic row.
 
 Keep stable constraint IDs unchanged when their meaning is unchanged. If a constraint's
 meaning changes, give the constraint a new ID and record the superseded ID and reason.
@@ -195,6 +206,9 @@ kernel or test code and never overrides a later verification outcome.
 - No kernel source, test source, JIT decorator code, compilation, launch, final tile
   size, or final grid number. Tile families and symbolic constraints belong to Design;
   numbers belong to Implement.
+- Design never reads Python assets under `skills/asctile-implement-operator/assets/`;
+  that directory is Implement-owned reference material. Structural pattern guidance
+  comes only from Design Markdown references.
 - No hardware-mechanism questions to the user. Hardware choices are agent-owned and
   recorded with their basis.
 - Verify every hardware/API fact relied upon against the installed package. Label

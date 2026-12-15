@@ -9,6 +9,14 @@ These are installed Vector capabilities and applied facts, not an operator regis
 permission list. Use only the mechanisms required by the complete brief, and revalidate
 any dtype/shape/profile combination that the applied evidence does not cover.
 
+Adaptable reference assets for this route are [assets/elementwise.py](../assets/elementwise.py),
+[assets/reduction_broadcast.py](../assets/reduction_broadcast.py),
+[assets/rowwise.py](../assets/rowwise.py), and the Vector helpers in
+[assets/tiling.py](../assets/tiling.py). They are reference assets — readable adaptation material,
+not authority: the installed facts in this file and the installed package decide every API and
+legal question, and each asset's explicit assumptions must be revalidated for the actual dtype,
+shape, and active profile. The candidate inlines or adapts a body; it never imports an asset.
+
 ## Route and GM ↔ UB data path
 
 - Pure Vector compute operates on UB `LocalTensor`s. `copy_in(..., location=Auto)`
@@ -30,36 +38,57 @@ any dtype/shape/profile combination that the applied evidence does not cover.
   accesses at or beyond the GM edge can produce illegal DMA even when values and output
   guards happen to pass.
 
-## Bounded flat elementwise skeleton
+## Flat elementwise mapping
 
-Use the brief's selected mapping. For flat elementwise work, grid-stride tiles make the
-coverage and tail proof direct:
+Use the brief's selected mapping. [assets/elementwise.py](../assets/elementwise.py) is a complete
+contiguous-slab body with wholly in-extent interior tiles and **at most one masked tail**. A
+grid-stride traversal is synthesized when selected; it is an ownership alternative, not a hidden
+kernel fragment to copy.
 
-```python
-@asctile.jit
-def elementwise(a_ptr: asctile.GlobalAddress, b_ptr: asctile.GlobalAddress,
-                out_ptr: asctile.GlobalAddress, n: int,
-                tile: asctile.ConstExpr[int], uf: asctile.ConstExpr[int]):
-    a_gm = asctile.global_tensor(a_ptr, [n])
-    b_gm = asctile.global_tensor(b_ptr, [n])
-    out_gm = asctile.global_tensor(out_ptr, [n])
-    tile_count = asctile.ceildiv(n, tile)
-    for t in asctile.range(asctile.block_idx(), tile_count, asctile.block_num(),
-                           unroll_factor=uf):
-        offset = t * tile
-        valid = min(tile, n - offset)  # installed JIT maps builtin min to PlainValue.min for scalars
-        a = asctile.copy_in(a_gm, [offset], [tile], real_shape=[valid], pad_value=0)
-        b = asctile.copy_in(b_gm, [offset], [tile], real_shape=[valid], pad_value=0)
-        asctile.copy_out(a + b, out_gm, [offset], real_shape=[valid])
-```
+For either mapping, derive a positive launch grid inside `launch`, ordinarily
+`block_num = min(Launcher.get_core_num(), ceildiv(n, tile))` or a smaller source-derived choice.
+Use the selected kernel's actual name. Never bake a queried host core count into kernel indexing.
+Builtin `min` maps to `PlainValue.min` for runtime scalars in the installed JIT; recheck that
+mapping. For `out = a + b`, zero is the neutral pad, but every iteration bound and `real_shape`
+must still exclude empty/out-of-extent access.
 
-Inside `launch`, choose `block_num = min(Launcher.get_core_num(), ceildiv(n, tile))` (or a
-smaller positive, source-derived choice) and launch `elementwise[block_num](...)`. The kernel
-must use the launched `asctile.block_num()`, not the host value as a baked constant.
-For `out = a + b`, zero padding is neutral and only valid lanes are stored. A contiguous
-slab or per-core-row mapping is also valid only when its per-block iteration bounds and
-`real_shape` exclude every empty/out-of-extent access; derive slab length from the exact
-same loop count.
+### Sub-block worker mapping, grid-index units, and host coverage
+
+Re-query index/count units for the selected `cv_ratio` and active profile. Two conditional models
+have different dense worker equations; neither mixed-route evidence nor the formula itself selects
+one:
+
+- **Shared parent, `S` sub-blocks per parent.** With local sub-block index `sb`, use
+  `worker = block_idx * S + sb`; with the installed intrinsics this is the asset expression
+  `asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()`.
+- **Unit-enumerated (sub-block-sensitive) `block_idx()`.** Each Vector unit already has a distinct index, so use
+  `worker = asctile.block_idx()`. Multiplying and adding the sub-index again creates sparse IDs,
+  not collisions, and leaves coverage gaps.
+
+Let `W` be the launched worker count **in worker units**. Independently of the worker-index
+semantics, convert each actual launch/count source to `W`: use `parents*S` if it counts parents,
+and leave it unchanged if it counts workers. Worker IDs must be dense and unique over `[0,W)`;
+use that same `W` for host launch coverage and grid stride, keeping index and count derivations
+in the same unit.
+
+- **Contiguous slab:** `slab = tile * iters`, `base = worker * slab`. Require `W*slab >= extent`,
+  disjoint worker windows, and an idle-worker guard before any load/store. Host coverage is
+  sufficient; these bodies need not read `asctile.block_num()`.
+- **Grid-stride:** set `start = worker` and `step = launched_worker_count = W`, then enumerate
+  `t = worker + i * W` while `t < ceildiv(n, tile)`. Each access uses
+  `valid = min(tile, n - t * tile)`, including clamping the last tile. Prove disjoint complete
+  coverage, avoid empty tiles, and never substitute a raw count with unqueried units or a baked
+  core count.
+
+This is not the mixed-route logical-task formula in `cube-vector.md`, which divides by
+`sub_block_num()` and requires its own wraparound proof. Unqueried units or an unproven host
+coverage derivation remain open assumptions, not properties inherited from an asset.
+
+### Kernel declarations
+
+Free synthesis follows the canonical [kernel declaration convention](../SKILL.md#kernel-declaration-convention).
+The observed Vector loop spelling is `asctile.range(...)`; recheck its installed signature and the
+builtin-`min` scalar mapping before relying on them.
 
 ## Exact tiling, grid, loops, and options
 
@@ -96,6 +125,13 @@ same loop count.
   literal tables, or runtime derivations in `operator.py`. Runtime scalar
   values do not by themselves create distinct JIT specializations; do not build smoke or
   Verify validity around a guessed cache-entry count.
+- Pure initial-sizing and scheduling helpers — `align_up`/`align_down`, `ceildiv`,
+  `elems_per_align_unit`, `positive_grid`, `ub_tile_elems`, and `contiguous_schedule` — are in
+  [assets/tiling.py](../assets/tiling.py). They take explicit capacities, core counts, shapes, and
+  itemsizes, never query hardware, and are not an acceptance oracle;
+  `Launcher.check_memory_overflow` on the real compilation remains authoritative. `tail_of` and
+  `tail_class` remain available for an explicitly selected tail-classification need, not default
+  reading.
 
 ## Reduction, normalization, shape, and mutation correctness
 
@@ -127,6 +163,13 @@ dtype/shape/architecture combination.
   lanes, and specify association/evaluation order, intermediate precision, owner of the final
   combine, and whether deterministic or bitwise-repeatable results are required. Do not treat
   a missing combine example as infeasibility or assume floating reassociation is permitted.
+- Complete adaptable bodies for last-axis and axis-0 sum/max, including the streaming combine with
+  the operation's real combinator, single-owner axis-0 strips, and vector/scalar broadcast, are in
+  [assets/reduction_broadcast.py](../assets/reduction_broadcast.py). The dtype, identity, and
+  combine rules above remain authoritative for every adaptation. Those bodies implement
+  floating-point contracts only: an integer adaptation is a joint redesign of accumulator dtype,
+  every partial conversion, the identity, the combinator, the overflow contract, and the final
+  cast — not an identity substitution.
 
 ### Multi-output normalization
 
@@ -146,7 +189,10 @@ Map every result to its declared semantic output, GM destination, shape/dtype, a
 oracle; never discard mean/rstd/variance or confuse rstd with variance. Load gamma/beta at their
 true logical extents and account for padded lanes. The fused operation is optional when the brief
 permits a decomposed legal graph, but decomposition must preserve epsilon placement, precision,
-all outputs, and architecture-specific semantics.
+all outputs, and architecture-specific semantics. Row-resident and streaming softmax/RMSNorm
+bodies, with their residency capacity conditions, are in
+[assets/rowwise.py](../assets/rowwise.py); the installed contracts above stay authoritative, and
+the asset's residency formulas must be checked against the queried active profile.
 
 ### Transpose, gather, scatter, and reindex
 
@@ -188,6 +234,28 @@ all outputs, and architecture-specific semantics.
 - Make explicit in source and the session handoff whether repeated launches and multi-tile/atomic/reduction execution require bitwise
   determinism or only task-approved comparison. Do not infer deterministic scheduling from a
   sequential interpreter, a correct sample, or an installed API signature.
+
+### Physical store-line ownership (profile-dependent)
+
+Logical disjointness does not establish physical store-line safety. Recorded whole-line
+diagnostics are profile-dependent, not a universal 32-byte overwrite rule. For independently
+written stores, derive the active-profile geometry from itemsize, actual GM base address, row
+pitch, element offset/strides, potential line sharing, and each writer's store order. Prefer
+whole-line ownership where feasible, including sufficiently wide single-owner reduction strips.
+
+Exclusive ownership or only one writer is not enough. Establish active-profile evidence for both:
+
+- **Preservation across successive stores:** every earlier logical lane survives every later store
+  to its physical line, whether the stores have the same writer or different writers.
+- **Physical boundary/guard safety:** physical writes stay within the true supplied payload, with
+  adjacent data and guards unchanged through the final partial line, including size-one and
+  shared-line-boundary stores.
+
+If whole-line ownership is impossible, use a legal single-owner/store schedule or wider owning
+window and prove both obligations. Never pad or replace the supplied tensor, and never return a
+slice of a candidate-owned padded allocation: the candidate fills the identical supplied tensor.
+Verify's device-observability requirements apply to that exact supplied storage and its guards;
+host-only copies or guards are not device evidence.
 
 Hoist invariant loads when the brief's dataflow permits. Keep immutable tile values, all auxiliary
 outputs, index tensors, mutable state, and live temporaries inside the queried active-profile UB
