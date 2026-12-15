@@ -212,7 +212,7 @@ tile = _VARIANTS[variant]["tile"]                   # one named source definitio
 uf = _VARIANTS[variant]["uf"]
 tiles = -(-n // tile)                               # dependent quantities are expressions
 grid = min(Launcher.get_core_num(), tiles)          # host launch bound; kernel indexing uses
-#                                                    asctile.block_num() / block_idx()
+#                                                    the selected mapping's installed indices
 ```
 
 This convention prepares a future values-only Tune role. It does not authorize anyone to change
@@ -236,8 +236,11 @@ Work in this order.
    extents runtime and branch empty/no-op cases before positive launch calculations. Encode every
    final value directly as an `operator.py` constant, literal table entry, or runtime derivation,
    using the tunable-by-construction source conventions above.
-   Never bake a queried core count into kernel indexing: use `asctile.block_num()` and
-   `asctile.block_idx()` and prove logical coverage without overlap, gaps, empty out-of-range
+   Never bake a queried core count into kernel indexing: use the installed indexing
+   intrinsics that the selected mapping actually uses (for example `asctile.block_idx()`
+   plus the sub-block intrinsics for a worker-indexed slab body, or `asctile.block_num()`
+   where a grid-stride/task-stride body needs the launched count), establish their units for
+   the active profile, and prove logical coverage without overlap, gaps, empty out-of-range
    tiles, or accesses outside true extents.
 3. **Write `operator.py`.** Implement the brief's phase graph with local kernels/helpers and the
    exact launch boundary above. Fill every supplied `new_output` target and mutate existing

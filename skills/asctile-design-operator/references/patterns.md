@@ -168,15 +168,24 @@ verdict. Symbolic parameters: `rows_per_block`, and either `row_tile` (resident)
 
 Semantics: `out[r, :] = softmax(x[r, :])` over `C` columns, rows independent, dtype and
 precision policy from the brief. Residency legality is the **sum of the simultaneously live
-physical tile footprints**, not a fixed count of row tiles: every live tile is counted once, at
-its own dtype and at its own aligned local extent, for the symbolic row-block size
-`rows_per_block`. The input tile, any promoted working tile, the output tile, and the
-auxiliary buffers are separate physical buffers with separate dtypes, so a structure that
-promotes to a wider working dtype or casts to a narrower output dtype costs more or less than
-two row tiles. `row_bytes = C * sizeof(dtype)` is retained only for the scoped special case
-stated in the block below. Streaming counts the same way: every segment tile live in the peak
-pass, plus the partials, since the normalize pass holds its segment tiles live at once. The
-auxiliary terms are:
+physical tile footprints**, not a fixed count of row tiles: count only buffers that are live
+together at the peak point, each once, at its own dtype and at its **actual shared/symbolic
+physical local extent**, for the symbolic row-block size `rows_per_block`. A local extent is
+the actual local tensor shape the selected structure uses, not a fresh alignment of logical
+`C` for each dtype: an extent-preserving promotion or cast keeps the same local shape. For
+example, a `C=17` fp16 input loaded at an aligned local width of 32 columns costs 64 bytes
+per row, and promoting that loaded row to fp32 keeps the 32-column local shape, so the fp32
+working tile costs 128 bytes per row, not the 96 bytes obtained by independently aligning
+`C` to fp32's 8-element/32-byte unit (24 elements). For an unpromoted same-extent pair, a
+`C=9` fp32 local tile aligns to 16 elements (64 bytes per row), so two aligned row tiles cost
+128 bytes, not `2 * 9 * 4 = 72` bytes. The input tile, any promoted working tile, the output
+tile, and the auxiliary buffers are separate physical buffers with separate dtypes; include
+only the buffers simultaneously live at the peak point. The `2 * row_bytes` shorthand is
+retained only for the scoped special case stated in the block below, where `row_bytes` is the
+physical aligned row footprint, never logical `C * sizeof(dtype)`. Streaming counts the same
+way: every segment tile live in the peak pass, plus the partials, since the normalize pass
+holds its segment tiles live at once, each at its actual shared symbolic local segment
+extent. The auxiliary terms are:
 
 - `resident_aux_bytes`: total bytes of all auxiliary buffers simultaneously live with
   the row tiles — running partials such as the row max/sum plus any exp or normalization
@@ -186,19 +195,22 @@ auxiliary terms are:
   online variant; zero when none.
 
 ```text
-physical tile footprints (each counted once, at its own dtype and its own aligned local
-extent; rows_per_block is the symbolic row-block size and unit(d) is the 32-byte unit in
-elements of dtype d):
-  in_tile_bytes      = rows_per_block * align_up(C, unit(in_dtype))      * sizeof(in_dtype)
-  working_tile_bytes = rows_per_block * align_up(C, unit(working_dtype)) * sizeof(working_dtype)
-  out_tile_bytes     = rows_per_block * align_up(C, unit(out_dtype))     * sizeof(out_dtype)
+physical tile footprints (count each buffer once, only while simultaneously live at the peak
+point, at its own dtype and its actual shared/symbolic physical local extent; rows_per_block
+is the symbolic row-block size, unit(d) is the 32-byte unit in elements of dtype d, and each
+local extent is the structure's actual aligned local width, NOT an independent align_up(C,
+unit(d)) per dtype; an extent-preserving promotion/cast keeps the same local extent):
+  in_tile_bytes      = rows_per_block * local_extent_in      * sizeof(in_dtype)
+  working_tile_bytes = rows_per_block * local_extent_working * sizeof(working_dtype)
+  out_tile_bytes     = rows_per_block * local_extent_out     * sizeof(out_dtype)
 
-resident legality (general): in_tile_bytes + working_tile_bytes + out_tile_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity
-  2 * row_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity   # scoped special case ONLY: exactly one input row tile and one output row tile live at once, both at one dtype and one aligned extent, with no separate working tile
+resident legality (general): in_tile_bytes + working_tile_bytes + out_tile_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity   # only the terms whose buffers are simultaneously live at the peak point
+  2 * row_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity   # scoped special case ONLY: exactly one input row tile and one output row tile live at once, both at one dtype and one physical aligned extent, with no separate working tile; row_bytes = rows_per_block * local_extent * sizeof(dtype) is physical aligned bytes (or restrict the shorthand to one row with no physical width expansion), never logical C * sizeof(dtype)
   (plus the installed fused-op tile contract, if that mechanism is selected)
 
 streaming legality (any C; peak pass live set):
   seg_bytes(in_seg, in_dtype) + seg_bytes(work_seg, working_dtype) + seg_bytes(out_seg, out_dtype) + streaming_aux_bytes <= queried_active_profile_UB_capacity
+  # seg_bytes(extent, dtype) uses the actual shared symbolic local segment extent for that buffer's structure, never a per-dtype independent alignment of logical C
 ```
 
 - **Structure R (row-resident):** phases `load_row → row_max → subtract/exp → row_sum →

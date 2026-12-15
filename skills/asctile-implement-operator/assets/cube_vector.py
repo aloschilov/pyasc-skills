@@ -63,10 +63,12 @@ Empty extents are not one case. ``m == 0`` or ``n == 0`` is an EMPTY OUTPUT: the
 launch, before deriving a positive grid. ``m > 0`` and ``n > 0`` with ``k == 0`` is NOT an
 empty output: the ``[m, n]`` result is nonempty and every element must still be written —
 GEMM+bias+ReLU over an empty contraction domain writes ``relu(bias)`` for every row of the
-output. These bodies do not implement that case; they assume positive dimensions, and a
-brief that permits ``k == 0`` must define the identity/epilogue implementation (bias
-broadcast plus ReLU stored across the true ``[m, n]`` extent) that the candidate writes
-before any launch.
+output. These bodies do not implement that case; they assume positive dimensions. A brief
+that permits ``k == 0`` must select a K-zero branch before launch calculation and define the
+identity/epilogue implementation (bias broadcast plus ReLU stored across the true ``[m, n]``
+extent) that the candidate performs through the brief-defined execution path; it must not route
+the required writes through the empty-output zero-launch no-access branch, and host-only writes
+are never authoritative.
 
 Grid-index units (REQUIRED assumption — the formula alone does not imply it). The same-task
 mapping above is correct only when ``asctile.block_idx()`` is SUB-BLOCK-SENSITIVE at

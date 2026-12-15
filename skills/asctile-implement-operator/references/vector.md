@@ -48,9 +48,10 @@ mapping is selected:
 
 - Inside `launch`, choose `block_num = min(Launcher.get_core_num(), ceildiv(n, tile))` (or a
   smaller positive, source-derived choice) and launch the selected kernel with that grid, under
-  whatever name the adapted or synthesized body actually has. A grid-stride body takes its
-  stride from the launched `asctile.block_num()`, never from the host value as a baked constant;
-  a contiguous-slab body indexes by worker and may not read `asctile.block_num()` at all — see
+  whatever name the adapted or synthesized body actually has. A grid-stride body derives its
+  stride from the launched grid (`asctile.block_num()` converted to the installed worker unit
+  as described below), never from the host value as a baked constant; a contiguous-slab body
+  indexes by worker and may not read `asctile.block_num()` at all — see
   the worker-mapping section below.
 - A runtime-scalar clamp may use builtin `min`; the installed JIT maps builtin `min` to
   `PlainValue.min` for scalars. Recheck that mapping on the installed package.
@@ -64,8 +65,15 @@ coverage and tail proof direct:
 
 ```python
 tile_count = asctile.ceildiv(n, tile)
-for t in asctile.range(asctile.block_idx(), tile_count, asctile.block_num(),
-                       unroll_factor=uf):
+# Derive BOTH start and step in worker units for the installed index model:
+#   shared-parent-block model: worker = block_idx() * sub_block_num() + sub_block_idx()
+#   unit-enumerated model:     worker = block_idx()
+# launched_worker_count is the launched grid converted to the SAME worker unit
+# (for example block_num() * sub_block_num() only if block_num() counts parent blocks;
+#  block_num() only if block_num() counts launched workers).
+start = worker
+step = launched_worker_count
+for t in asctile.range(start, tile_count, step, unroll_factor=uf):
     offset = t * tile
     valid = min(tile, n - offset)
     a = asctile.copy_in(a_gm, [offset], [tile], real_shape=[valid], pad_value=0)
@@ -88,27 +96,38 @@ never claims one universal formula.
   distinguishes units, and it yields one worker id per (block, sub-block) pair.
 - **Unit-enumerated model.** `asctile.block_idx()` is sub-block-sensitive: each Vector unit
   already observes its own distinct index, so it already enumerates individual units. Such an
-  index must not be multiplied again — multiplying it by `sub_block_num()` skips worker ids and
-  makes two units collide on one id. Under this model the legal enumeration is
-  `worker = asctile.block_idx()`.
+  index must not be multiplied again: multiplying it by `sub_block_num()` and adding
+  `sub_block_idx()` produces unique but **sparse** worker ids, not collisions. Sparse ids
+  violate the dense `[0, launched_workers)` assumption — ids inside the launched range are
+  skipped and larger ids can exceed it — leaving coverage gaps. Under this model the legal
+  dense enumeration is `worker = asctile.block_idx()`.
 
 Under either model the requirement is the same: **dense, unique worker enumeration** over
 exactly the workers the launch provides, plus a **host worker count and host coverage
 derivation in the same unit**. Count `launched blocks * sub_block_num()` workers under the
 shared-parent-block model and the launched units only under the unit-enumerated model. A host
-count derived in one unit and an enumeration computed in the other silently leaves windows
-unwritten or written twice, even though every individual store is clamped.
+count derived in one unit and an enumeration computed in the other silently leaves worker
+windows uncovered or addresses ids outside the launched worker range, even though every
+individual store is clamped.
 
 Slab sizing and grid-stride sizing carry different obligations. The slab bodies derive
 `slab = tile * iters` and index `base = worker * slab`; they may not read
 `asctile.block_num()` at all, so their coverage is a host-side obligation: the launched worker
 count times the per-worker slab must cover the true logical extent (`active * slab >= length`),
 each worker must own one disjoint window, and a worker whose window starts past the true extent
-must neither load nor store. The grid-stride fragment above is the alternative that does read
-`asctile.block_num()` as its stride; when that form is selected, its start and its stride must
-stay in one unit too (`block_num() * sub_block_num()` under the shared-parent-block model,
-`block_num()` under the unit-enumerated model). Never bake a queried host core count into
-either form.
+must neither load nor store. The grid-stride fragment above is the alternative that reads the
+launched worker count as its stride. Derive **both its start and stride in worker units**:
+`start = worker`, `step = launched_worker_count`, with `worker` computed for the installed
+model and `launched_worker_count` converted from the launched grid to the same worker unit.
+Do not use raw `asctile.block_idx()` and `asctile.block_num()` without establishing their
+units: under the shared-parent-block model, `block_idx()` is a shared parent index; if
+`block_num()` also counts parent blocks, feeding both raw as start and step makes the Vector
+sub-blocks of a parent run the same tiles — duplicating work and stores — while undercounting
+workers, so the worker-unit values are
+`start = block_idx() * sub_block_num() + sub_block_idx()` and
+`step = block_num() * sub_block_num()`. Under the unit-enumerated model they are
+`start = block_idx()` and `step = block_num()`, each already in worker units. Never bake a
+queried host core count into either form.
 
 This is **not** the mixed-route same-task formula in `cube-vector.md`, which divides by
 `sub_block_num()` to collapse the two AIVs of one AIC back to one logical task; do not impose
@@ -128,8 +147,10 @@ contracts, so the declaration convention is stated here instead of in a duplicat
   `asctile.global_tensor(ptr, shape)` declared at the true logical extents;
 - compile-time values — tile extents, unroll factors, planned trip counts, flags — are
   `asctile.ConstExpr[int]` parameters, while runtime extents stay plain `int` scalars;
-- the loop form is the installed `asctile.range(...)` with integer `unroll_factor >= 1`, driven by
-  `asctile.block_idx()`/`asctile.block_num()` rather than a baked host core count. Recheck the
+- the loop form is the installed `asctile.range(...)` with integer `unroll_factor >= 1`, driven
+  by the indexing intrinsics the selected mapping actually uses (`asctile.block_idx()` and,
+  when the mapping needs the launched count, `asctile.block_num()` in their installed units)
+  rather than a baked host core count. Recheck the
   installed `range` signature and the builtin-`min` scalar mapping before relying on them.
 
 ## Exact tiling, grid, loops, and options
@@ -279,13 +300,14 @@ the asset's residency formulas must be checked against the queried active profil
 ### Physical store-line ownership (profile-dependent)
 
 Logically disjoint writes are not the same as physical store-line ownership. Upstream observed
-on a real NPU that a `copy_out` moves whole 32-byte lines, so two writers whose clamped stores
-share one line corrupt each other: with size-one fp32 result stores only one value per 32-byte
-line survived, and a masked tail store from a 32-byte-aligned address still wrote the whole
-final line. Whether that behavior holds here is **profile-dependent**: the recorded diagnostic
-runs in this repository are Simulator `Backend.Model` runs, and they do not generalize to NPU
-hardware or to any other profile. Re-derive ownership for the active profile instead of
-assuming either answer.
+on a real NPU that a `copy_out` moves whole 32-byte lines, so clamped stores sharing one line
+can corrupt each other: with size-one fp32 result stores only one value per 32-byte line
+survived, a masked tail store from a 32-byte-aligned address still wrote the whole final line,
+successive stores from the same block into a line already written clobbered earlier lanes, and
+a 148-byte store physically moved 160 bytes. Whether that behavior holds here is
+**profile-dependent**: the recorded diagnostic runs in this repository are Simulator
+`Backend.Model` runs, and they do not generalize to NPU hardware or to any other profile.
+Re-derive ownership for the active profile instead of assuming either answer.
 
 Before adapting a body whose stores are written independently, derive the physical store
 geometry rather than assuming it:
@@ -293,27 +315,40 @@ geometry rather than assuming it:
 - the output dtype and itemsize, so one line is `32 / itemsize` elements;
 - the actual GM byte offset of every store — tensor base address, row pitch, and each store's
   element offset — and the strides that connect them, so the line index of each store is known;
-- which workers can reach the same line.
+- which workers can reach the same line, and the order in which one writer's individual stores
+  reach their lines.
 
 Prefer **whole-line ownership** where feasible: for independently written reduction result
 vectors, size the owning window so one worker writes whole 32-byte lines it alone owns (for
 example a `[tile_rows]` result vector whose store width is a multiple of the 32-byte unit),
 rather than letting several workers write separate lanes of one line.
 
-Require evidence — an active-profile probe, or an ownership proof that no second writer can
-reach the line — for each of these cases:
+Exclusive ownership or absence of a second writer is **not sufficient evidence**. Require
+active-profile evidence — from a probe, or from a proof valid for the active profile — for
+**both** obligations below, including same-writer ordering and supplied-output guard
+integrity:
 
-- a store boundary that falls inside a line shared with another writer (shared-line boundary);
-- size-one stores, such as a one-element result store or `tile_rows == 1`;
-- the final partial line at the end of the true extent, which a clamped tail store may still
-  move in full.
+- **Preservation across individual stores.** Every logical lane written by an earlier store
+  retains its required value after each later store that touches the physical line, including
+  successive stores by the same writer/block (same-writer ordering) and any shared-line
+  boundary between writers. Exclusive ownership alone proves neither preservation nor the
+  boundary safety below.
+- **Physical boundary safety.** Physical line movement neither writes outside the supplied
+  output's true extent/guarded supplied storage nor corrupts adjacent lines or guards; this
+  includes a store boundary that falls inside a line shared with another writer (shared-line
+  boundary), size-one stores such as a one-element result store or `tile_rows == 1`, and the
+  final partial line at the end of the true extent, which a clamped tail store may still move
+  in full (for example the observed 148-byte store physically moving 160 bytes). Absence of a
+  second writer reaching the line does not prove this boundary safety.
 
 When whole-line ownership is not reachable inside the supplied true-extent output, use another
 legal ownership strategy — single-owner strips, a store schedule that keeps exactly one writer
-per line, or a structure that widens the owning window — instead of padding the output. Never
-allocate, pad, or replace the Verify-supplied output storage to align lines, and never return a
-sliced copy of a candidate-owned padded allocation: the candidate fills the identical supplied
-tensor.
+per line, or a structure that widens the owning window — instead of padding the output, and
+still establish both obligations above for the chosen strategy. Never allocate, pad, or replace
+the Verify-supplied output storage to align lines, and never return a sliced copy of a
+candidate-owned padded allocation: the candidate fills the identical supplied tensor. Preserve
+Verify's device-observability requirements for the exact supplied storage and its guards;
+host-only guards or host-only copies are not device-boundary evidence.
 
 Hoist invariant loads when the brief's dataflow permits. Keep immutable tile values, all auxiliary
 outputs, index tensors, mutable state, and live temporaries inside the queried active-profile UB

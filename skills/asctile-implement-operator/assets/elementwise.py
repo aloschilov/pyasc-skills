@@ -37,8 +37,11 @@ under the shared-parent-block model, where ``block_idx()`` is the index of the p
 shared by that block's Vector sub-blocks and ``sub_block_idx()`` distinguishes those units:
 the multiplication needs a shared parent block index precisely because ``sub_block_idx()``
 distinguishes units. When the installed ``block_idx()`` is instead unit-enumerated (each
-Vector unit already observes its own distinct index), it must not be multiplied again — ids
-would be skipped and two units would collide on one id — and the legal enumeration is
+Vector unit already observes its own distinct index), it must not be multiplied again:
+distinct unit indices multiplied by ``sub_block_num()`` and added to their sub-index produce
+unique but sparse worker ids, not collisions. Sparse ids violate the dense
+``[0, launched_workers)`` assumption — ids inside the launched range are skipped and larger
+ids can exceed it — leaving coverage gaps. Under that model the legal dense enumeration is
 ``worker = asctile.block_idx()``. Either way the enumeration must be dense and unique over
 exactly the launched workers, and the host worker count and host coverage derivation must be
 in the same unit.

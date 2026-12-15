@@ -62,9 +62,12 @@ Empty extents are not one case. ``m == 0`` or ``n == 0`` is an EMPTY OUTPUT: the
 launch, before deriving a positive grid. ``m > 0`` and ``n > 0`` with ``k == 0`` is NOT an
 empty output: the ``[m, n]`` result is nonempty and every element must still be written —
 plain GEMM over an empty contraction domain writes zeros to every element. These bodies do
-not implement that case; they assume positive dimensions, and a brief that permits ``k == 0``
-must define the identity/epilogue implementation (a zero-initialized accumulator stored
-across the true ``[m, n]`` extent) that the candidate writes before any launch.
+not implement that case; they assume positive dimensions. A brief that permits ``k == 0`` must
+select a K-zero branch before launch calculation and define the identity/epilogue implementation
+(a zero-initialized accumulator stored across the true ``[m, n]`` extent) that the candidate
+performs through the brief-defined execution path; it must not route the required writes
+through the empty-output zero-launch no-access branch, and host-only writes are never
+authoritative.
 
 Evidence boundary: the static-padded local-tile tail family above is the currently
 validated local structure (applied simulator evidence for M=72, N=80, K=56 in
