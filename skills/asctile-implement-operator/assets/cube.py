@@ -35,10 +35,10 @@ at both levels: ``k_L1`` divides ``k`` AND ``base_k`` divides ``k_L1``. One cond
 alone is insufficient. No masked Cube load supplies an arbitrary identity pad.
 
 Evidence boundary: recorded disposable ``Backend.Model`` / Ascend950PR_9599 / c310
-probes covered this diagnostic GEMM body only; all other bodies remain unprobed there.
-This is not a Verify suite, not an NPU run, not a portability claim, and not a
-boundary/OOB, performance, or publication claim. Revalidate the selected shape, dtype,
-and active profile.
+probes covered ``gemm_cube_only`` at their diagnostic shapes only; they do not establish
+this body's behavior on unprobed shapes or other profiles. This is not a Verify suite,
+not an NPU run, not a portability claim, and not a boundary/OOB, performance, or
+publication claim. Revalidate the selected shape, dtype, and active profile.
 """
 
 from asc.experimental import asctile

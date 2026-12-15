@@ -20,13 +20,22 @@ dtype; and for RMSNorm a persistent gamma ``[tile_cols]`` at gamma dtype plus it
 broadcast. ``tile_cols >= num_cols``; count every simultaneously live physical buffer,
 not a fixed number of row tiles.
 
-Streaming live inventory: persistent fp32 row partials ``[tile_rows,1]`` —
-``(mx,total)`` for softmax or ``ss`` (plus ``rstd`` in pass 2) for RMSNorm; each
-pass's input segment at input dtype and fp32 working/exp/squared/normalization tiles
-at ``[tile_rows,tile_cols]``; reduction temporaries ``[tile_rows,1]``; and in pass 2
-the output segment at declared output dtype plus gamma ``[tile_cols]`` at gamma dtype.
-Size for the larger pass plus persistent partials. A row too wide for UB requires
-streaming with a feasible segment extent, never an impossible smaller resident tile.
+Streaming live inventory: common and pass-specific buffers. Each pass has an input
+segment ``[tile_rows,tile_cols]`` at input dtype and an fp32 working segment at that
+shape. Persistent fp32 statistics ``[tile_rows,1]`` are ``(mx,total)`` for softmax or
+``ss`` (plus ``rstd`` in pass 2) for RMSNorm.
+
+- Pass 1 statistics: softmax has an fp32 exp segment ``[tile_rows,tile_cols]`` plus
+  max/sum reductions and rescaling temporaries ``[tile_rows,1]``; RMSNorm has an fp32
+  squared segment ``[tile_rows,tile_cols]`` and sum-of-squares reductions
+  ``[tile_rows,1]``.
+- Pass 2 output: both operators have fp32 normalization ``[tile_rows,tile_cols]`` and
+  an output segment ``[tile_rows,tile_cols]`` at declared output dtype; only for RMSNorm, add gamma
+  ``[tile_cols]`` at gamma dtype. Softmax has no gamma.
+
+Take the peak of each actual pass with each live statistic counted once, not the union
+of mutually exclusive buffers. A row too wide for UB requires streaming with a feasible
+segment extent, never an impossible smaller resident tile.
 
 Numerics: every store casts to ``out_gm.dtype``. Softmax subtracts row max before
 ``exp``; resident promotes before max/exp/sum and streaming computes in fp32 segments.

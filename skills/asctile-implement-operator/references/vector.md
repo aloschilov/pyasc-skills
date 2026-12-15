@@ -65,19 +65,20 @@ one:
   `worker = asctile.block_idx()`. Multiplying and adding the sub-index again creates sparse IDs,
   not collisions, and leaves coverage gaps.
 
-Let `W` be the launched worker count **in that same unit**: multiply a parent count by `S` only
-for the shared-parent model. Worker IDs must be dense and unique over `[0,W)`, and host launch and
-coverage derivations must use that same `W`.
+Let `W` be the launched worker count **in worker units**. Independently of the worker-index
+semantics, convert each actual launch/count source to `W`: use `parents*S` if it counts parents,
+and leave it unchanged if it counts workers. Worker IDs must be dense and unique over `[0,W)`;
+use that same `W` for host launch coverage and grid stride, keeping index and count derivations
+in the same unit.
 
 - **Contiguous slab:** `slab = tile * iters`, `base = worker * slab`. Require `W*slab >= extent`,
   disjoint worker windows, and an idle-worker guard before any load/store. Host coverage is
   sufficient; these bodies need not read `asctile.block_num()`.
-- **Grid-stride:** derive `start = worker` and `step = launched_worker_count` from the actual
-  launch in worker units, then enumerate `start + i*step`. Under shared parents these are
-  `block_idx()*sub_block_num()+sub_block_idx()` and `block_num()*sub_block_num()` when
-  `block_num()` counts parents; under unit enumeration they are `block_idx()` and `block_num()`.
-  Prove disjoint complete coverage, avoiding empty tiles and clamping the last tile to its true
-  extent. Never substitute a baked core count.
+- **Grid-stride:** set `start = worker` and `step = launched_worker_count = W`, then enumerate
+  `t = worker + i * W` while `t < ceildiv(n, tile)`. Each access uses
+  `valid = min(tile, n - t * tile)`, including clamping the last tile. Prove disjoint complete
+  coverage, avoid empty tiles, and never substitute a raw count with unqueried units or a baked
+  core count.
 
 This is not the mixed-route logical-task formula in `cube-vector.md`, which divides by
 `sub_block_num()` and requires its own wraparound proof. Unqueried units or an unproven host
@@ -246,13 +247,15 @@ Exclusive ownership or only one writer is not enough. Establish active-profile e
 
 - **Preservation across successive stores:** every earlier logical lane survives every later store
   to its physical line, whether the stores have the same writer or different writers.
-- **Physical boundary/guard safety:** physical movement stays inside the true supplied extent and
-  its guards through the final partial line, including size-one and shared-line-boundary stores.
+- **Physical boundary/guard safety:** physical writes stay within the true supplied payload, with
+  adjacent data and guards unchanged through the final partial line, including size-one and
+  shared-line-boundary stores.
 
 If whole-line ownership is impossible, use a legal single-owner/store schedule or wider owning
-window and prove both obligations. Never allocate, pad, replace, or slice candidate-owned storage:
-the candidate fills the identical supplied tensor. Verify's device-observability requirements apply
-to that exact supplied storage and its guards; host-only copies or guards are not device evidence.
+window and prove both obligations. Never pad or replace the supplied tensor, and never return a
+slice of a candidate-owned padded allocation: the candidate fills the identical supplied tensor.
+Verify's device-observability requirements apply to that exact supplied storage and its guards;
+host-only copies or guards are not device evidence.
 
 Hoist invariant loads when the brief's dataflow permits. Keep immutable tile values, all auxiliary
 outputs, index tensors, mutable state, and live temporaries inside the queried active-profile UB

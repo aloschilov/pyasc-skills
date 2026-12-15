@@ -25,11 +25,16 @@ overflow/wrap contract, and final cast. Replacing only ``-inf`` is insufficient:
 fp32 cannot represent int32 16777217 exactly, and unconditional fp32 promotion also
 changes integer overflow behavior.
 
-GM descriptors use true extents; only ragged tails use ``real_shape`` and identity
-pads. A zero extent is the host empty-domain/no-op branch before positive-grid
-derivation. Axis-0 bodies use single-owner column strips with serial row traversal;
-an atomic row-slab alternative requires identity-initialized supplied output and an
-explicit ordering/determinism contract.
+GM descriptors use true extents; clamp ragged accesses with ``real_shape`` and pad by
+the consuming identity. Select empty branches before positive-grid derivation: a
+declared empty no-op returns exact empty supplied storage without tensor access, while
+a nonempty result requires the brief's identity/empty-domain writes to every supplied
+result element. For example, last-axis reduction of ``[R,0]`` with ``R>0`` can require
+``R`` identity writes, not a no-access return. Axis-0 bodies use single-owner column
+strips with serial row traversal. This example's atomic row-slab alternative assumes a
+32-byte-aligned column span, identity-initialized
+supplied output, and an explicit ordering/determinism contract. That schedule-specific
+width assumption is not a universal atomic API rule.
 
 Physical stores: independently written reduction result vectors require active-profile
 evidence for preservation across successive stores, including the same writer, and
