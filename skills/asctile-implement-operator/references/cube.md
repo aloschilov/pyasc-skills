@@ -124,6 +124,22 @@ k_l1_divides_k = asctile.ceildiv(k, k_L1) * k_L1 == k
 base_k_divides_k_l1 = asctile.ceildiv(k_L1, base_k) * base_k == k_L1
 ```
 
+### Kernel declaration convention (free synthesis)
+
+When no asset covers a mechanism, the candidate is synthesized from the brief and the installed
+contracts, so the declaration convention is stated here instead of in a duplicated kernel body:
+
+- a kernel is a module-level function decorated with `@asctile.jit`, called only from `launch`;
+- GM operands arrive as `asctile.GlobalAddress` pointers and become tensors through
+  `asctile.global_tensor(ptr, shape)` declared at the true logical extents;
+- compile-time values — base tiles, L1 extents, unroll factors, planned trip counts — are
+  `asctile.ConstExpr[int]` parameters, while `m`, `n`, `k`, tile counts, and offsets stay runtime
+  `int` scalars;
+- the loop form is the installed `asctile.range(...)` with integer `unroll_factor >= 1`: grid-stride
+  output tiles from `asctile.block_idx()`/`asctile.block_num()`, and K loops around one `zeros_acc`
+  accumulator with `matmul_acc` inside. Recheck the installed `range`, `matmul`, and `matmul_acc`
+  signatures before relying on them.
+
 ### Buffering, loops, and options
 
 - The project-convention `double_buffering=(tile_uf,m_uf,n_uf,k_l1_uf,k_l0_uf)`

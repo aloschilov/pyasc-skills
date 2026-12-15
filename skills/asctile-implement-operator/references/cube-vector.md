@@ -223,6 +223,12 @@ replacement for the Cube loop. The rules that stay here:
 
 ## Vector numerics, UB shapes, and budgets
 
+- A mixed-route phase that no asset covers is free-synthesized, and its kernel follows the
+  declaration convention in `cube.md` (`@asctile.jit`, `asctile.GlobalAddress` pointer operands,
+  `asctile.ConstExpr[int]` compile-time parameters versus runtime `int` extents, and one installed
+  `asctile.range(...)` loop form per kernel); load `vector.md` for the pure-Vector convention only
+  under the conditional exception above.
+
 - For the applied fp16 GEMM+bias+ReLU numeric contract, preserve the Cube result in
   **fp32** on L0C→UB, convert fp16 bias to fp32, perform `acc + bias` and then ReLU in
   fp32, and cast once to the required fp16 GM dtype after ReLU. An early fp16 cast is a

@@ -92,14 +92,25 @@ phase mechanisms it actually declares. Selection is mechanism-keyed and never by
 - **Load tiling helpers only for the family that needs them:** alignment, `ceildiv`,
   `positive_grid`, `ub_tile_elems`, and `contiguous_schedule` for Vector mechanisms;
   `cube_base_k`, `cube_l1_k`, and `cube_accumulator_fits` for Cube mechanisms.
-- **Check each asset's explicit assumptions before adapting it.** Dtype acceptance, alignment,
-  divisibility, capacity, grid-index units, tail handling, and residency limits are stated per
-  asset and are not re-checked in the bodies; revalidate them against the brief, the queried
-  active profile, and the installed package. An unmet assumption is a reason to adapt or
-  synthesize, never a reason to copy the body unchanged.
+- **Check each asset's explicit assumptions, and re-query whatever it leaves unstated.** An asset
+  docstring states the assumptions that body actually makes — dtype acceptance, alignment,
+  divisibility, capacity, tail handling, and residency limits where the mechanism needs them — and
+  those are not re-checked in the body. Not every asset states every one of them: in particular the
+  Vector slab bodies index a worker as
+  `asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()` without stating the
+  index/grid unit that expression assumes or the host coverage derivation that must match it.
+  Treat every unstated assumption as open: re-query the installed package and the route reference,
+  revalidate the stated ones against the brief and the queried active profile, and never copy a body
+  unchanged. An unmet or unverified assumption is a reason to adapt or synthesize, never a reason to
+  copy the body as-is.
 - **No runtime dependency.** The candidate inlines or adapts the selected structure into one
   self-contained `operator.py`; it never imports an asset, reads an asset file, embeds an asset
   path, or depends on the skill directory at run time.
+- **Free synthesis still follows the kernel declaration convention.** When no asset covers a
+  mechanism, the route reference states the convention a new kernel must follow — the `@asctile.jit`
+  decorator, `asctile.GlobalAddress` pointer operands, `asctile.ConstExpr[int]` compile-time
+  parameters versus runtime `int` extents, and one installed loop form per kernel — so a
+  synthesized kernel is declared like an adapted one.
 
 ## Canonical source-only candidate contract
 
@@ -214,9 +225,9 @@ Work in this order.
 1. **Select mechanisms and load only the assets they need.** Before writing any candidate code,
    read the brief's phase graph, decide which phase mechanisms it declares, and load only the
    assets for those mechanisms plus the matching route references. Check each selected asset's
-   explicit assumptions against the brief, the queried active profile, and the installed package;
-   adapt the structure, or synthesize freely when no asset covers the mechanism. The candidate
-   stays self-contained and never imports an asset.
+   stated assumptions against the brief, the queried active profile, and the installed package, and
+   re-query whatever the asset leaves unstated; adapt the structure, or synthesize freely when no
+   asset covers the mechanism. The candidate stays self-contained and never imports an asset.
 2. **Choose exact source values.** Stay inside the brief's structure and tile constraints. Derive
    per-variant tile values, loop/unroll counts, launch bounds/grid, and options from actual shapes,
    dtypes, queried active-profile resources, and the selected boundary strategy. Keep runtime

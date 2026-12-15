@@ -47,8 +47,9 @@ alternative when the brief's ownership wants per-tile stride instead of per-work
 mapping is selected:
 
 - Inside `launch`, choose `block_num = min(Launcher.get_core_num(), ceildiv(n, tile))` (or a
-  smaller positive, source-derived choice) and launch `elementwise[block_num](...)`. The kernel
-  must use the launched `asctile.block_num()`, not the host value as a baked constant.
+  smaller positive, source-derived choice) and launch the selected kernel with that grid, under
+  whatever name the adapted or synthesized body actually has. The kernel must use the launched
+  `asctile.block_num()`, not the host value as a baked constant.
 - A runtime-scalar clamp may use builtin `min`; the installed JIT maps builtin `min` to
   `PlainValue.min` for scalars. Recheck that mapping on the installed package.
 - For `out = a + b`, zero padding is neutral and only valid lanes are stored. A contiguous
@@ -69,6 +70,40 @@ for t in asctile.range(asctile.block_idx(), tile_count, asctile.block_num(),
     b = asctile.copy_in(b_gm, [offset], [tile], real_shape=[valid], pad_value=0)
     asctile.copy_out(a + b, out_gm, [offset], real_shape=[valid])
 ```
+
+### Sub-block worker mapping, grid-index units, and host coverage
+
+The Vector slab assets index a worker as
+`asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()`. That expression is legal
+only when its index and grid units agree: `asctile.block_idx()` must be **sub-block-sensitive** (each
+Vector sub-block observes its own index) and the launched grid must be counted in the same unit the
+host coverage derivation assumes. This is an installed assumption: re-query the installed package for
+the selected `cv_ratio` and active profile rather than inferring it from the formula. It is also
+**not** the mixed-route same-task formula in `cube-vector.md`, which divides by `sub_block_num()` to
+collapse the two AIVs of one AIC back to one logical task; do not impose that mixed-route formula on a
+pure Vector route, and do not assume `sub_block_num()` is 1 here without checking the installed
+package.
+
+The assets do not state those units or their host coverage derivation, so derive it before adapting
+any slab body: the launched worker count times the per-worker slab must cover the true logical
+extent (`active * slab >= length`), each worker must own one disjoint window, and a worker whose
+window starts past the true extent must neither load nor store. An unstated unit or an unproven
+coverage derivation is an open assumption to re-query on the installed package, never a property
+inherited from the asset body.
+
+### Kernel declaration convention (free synthesis)
+
+When no asset covers a mechanism, the candidate is synthesized from the brief and the installed
+contracts, so the declaration convention is stated here instead of in a duplicated kernel body:
+
+- a kernel is a module-level function decorated with `@asctile.jit`, called only from `launch`;
+- GM operands arrive as `asctile.GlobalAddress` pointers and become tensors through
+  `asctile.global_tensor(ptr, shape)` declared at the true logical extents;
+- compile-time values — tile extents, unroll factors, planned trip counts, flags — are
+  `asctile.ConstExpr[int]` parameters, while runtime extents stay plain `int` scalars;
+- the loop form is the installed `asctile.range(...)` with integer `unroll_factor >= 1`, driven by
+  `asctile.block_idx()`/`asctile.block_num()` rather than a baked host core count. Recheck the
+  installed `range` signature and the builtin-`min` scalar mapping before relying on them.
 
 ## Exact tiling, grid, loops, and options
 
