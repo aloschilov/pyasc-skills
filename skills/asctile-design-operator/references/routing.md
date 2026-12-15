@@ -121,6 +121,22 @@ moving a Cube result to UB for a UB operation does use both pipes and therefore 
 `cube_vector`, regardless of whether the operation is called a prologue, epilogue or
 standalone phase.
 
+### Structural pattern comparison
+
+After semantic extraction, capability query, and legal-route enumeration, load
+[patterns.md](patterns.md) and identify which computational pattern families apply to
+the requested semantics. Compare the legal structural alternatives each applicable
+family offers — ownership, residency, boundary behavior, and symbolic parameter
+families — before finalizing the structure in §4. Record the selected family (or free
+synthesis) and its rationale in the existing **Route and phase graph** and
+**Tile constraints and assumptions** brief sections; add no new brief headings.
+Patterns are guidance, not a registry or allowlist: when no family fits, synthesize
+freely from semantics and installed contracts, and a missing or uncovered pattern
+never implies infeasibility. Installed capability gates in
+[feasibility.md](feasibility.md) remain authoritative; this comparison adds no API
+facts. Design never reads Python assets owned by Implement and never chooses
+final tile, unroll, or grid numbers.
+
 ## 4. Structural synthesis
 
 The selected brief must make the following concrete without choosing final numeric
@@ -187,7 +203,7 @@ remain open.
 | **Input generation** | Deterministic generator or explicit values, seed, draw order, casts and input domain per variant, with provenance. |
 | **Independent reference and comparison** | Independent oracle math, evaluation precision/order, intermediate and output casts per output; exact/bitwise or approximate comparison and tolerances per output/variant, including special-value rules. |
 | **Mutation and boundaries** | Read-only/new/in-place/accumulate behavior, initialization, ownership, output mapping and restore rules; logical extents, no-access rules, padding identities, partial/empty behavior and guards for every mutable output. Verify supplies every new output; the candidate fills and returns the identical supplied tensor and never allocates a replacement. Existing mutable inputs are restored, not replaced. |
-| **Route and phase graph** | Primary route, decision basis, explicit pipe restrictions, legal alternatives considered, ordered/dependent phases, mechanisms, dataflow/residency, parallelism, launch grouping, inputs/outputs and empty branches. |
+| **Route and phase graph** | Primary route, decision basis including the structural pattern comparison or free synthesis, explicit pipe restrictions, legal alternatives considered, ordered/dependent phases, mechanisms, dataflow/residency, parallelism, launch grouping, inputs/outputs and empty branches. |
 | **Tile constraints and assumptions** | Implement-owned parameter names and symbolic rules; stable unique `constraint_id` values with kind/rule/provenance; evidence basis, assumptions and early probes; Implement-owned numerical/configuration choices without structural ambiguity. |
 | **Requested execution and scope** | Separate device profile, compilation architecture, execution backend, host backend, tensor residency, explicitness, fallback rule and validation limitations; optional compile/correctness-downgrade permissions with safe `forbidden` defaults; performance objective or **Performance: not requested**, plus measurement and comparability rules. |
 
@@ -445,10 +461,11 @@ Never ask about Cube versus Vector, residency, tile sizes, `cv_ratio`, `DistribM
 
 A structural defect can invalidate the route, transfer, output mapping, mutation model,
 or empty-branch behavior. Re-run semantic extraction only for clarified facts, then
-repeat capability query and legal-route enumeration against the original request plus
-the defect evidence. The Design role reissues the complete human brief in full, including
-every dependent section and acceptance link. Preserve constraint IDs whose meanings did not change
-and identify any replaced IDs explicitly. Increment the brief revision. After candidate exposure,
+repeat capability query, legal-route enumeration, and structural-pattern comparison
+against the original request plus the defect evidence. The Design role reissues the
+complete human brief in full, including every dependent section and acceptance link.
+Preserve constraint IDs whose meanings did not change and identify any replaced IDs
+explicitly. Increment the brief revision. After candidate exposure,
 the changed brief quarantines the old suite: a new independent Verify derives its test against the
 reissued bytes before candidate exposure rather than merely refreshing `BRIEF_SHA256` in the old
 test.
