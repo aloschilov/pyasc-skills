@@ -1,0 +1,188 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
+"""Row-wise fused reference kernels: softmax / RMSNorm (AIV role), for Implement.
+
+Reference asset, NOT a runtime package: no ``launch``, no GM output allocation, no
+sibling import. The candidate inlines/adapts the selected structure and owns the
+launch boundary and Verify-supplied outputs. See ``references/vector.md``.
+
+Two residency structures (Design selects; Implement binds the tile values):
+  * RESIDENT — a whole aligned row block lives in UB; one GM read, in-UB passes, one
+    GM write. Legal only while the full resident live set fits the queried UB capacity:
+    ``2 * row_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity`` (input
+    and output row tiles are distinct live buffers). ``tile_cols >= num_cols``.
+  * STREAMING — the row exceeds resident capacity: segment sweeps with running
+    partials. Legal for any ``num_cols`` because only a segment must fit:
+    ``2 * seg_bytes + streaming_aux_bytes <= queried_active_profile_UB_capacity``.
+    A row too wide for UB REQUIRES streaming, never an impossible smaller resident
+    tile. ``tile_cols`` is the segment extent; only the last segment of a row is ragged.
+
+Numerical stability and identities:
+  * softmax subtracts the row max before ``exp``. Pad lanes use ``-inf`` so
+    ``exp(-inf - mx) == 0`` contributes nothing to the sum; stores clamp to the true
+    extent. The streaming variant is the online single-pass ``(m, s)`` form: the max
+    combinator is ``asctile.maximum`` and the running sum is rescaled by
+    ``exp(m_old - m_new)`` whenever the max advances; sum partials combine by addition.
+    Select the online rescaling only when the brief's precision policy allows it;
+    a multi-pass (max sweep, then sum sweep, then normalize) variant is the alternative.
+  * RMSNorm accumulates the sum of squares in fp32 (addition, identity 0, pad 0) and
+    applies ``rstd = rsqrt(mean(x^2) + epsilon)``; ``gamma`` is the per-column weight.
+
+Assumptions: finite inputs (an all-``-inf`` row is an empty-domain/special-value case
+owned by the brief, not handled here); ``num_rows > 0`` and ``num_cols > 0`` (zero
+extents are the host zero-launch branch); rows independent; row stats kept as
+``[tile_rows, 1]`` so they broadcast unambiguously over ``[tile_rows, tile_cols]``.
+"""
+
+from asc.experimental import asctile
+
+
+@asctile.jit
+def softmax_resident(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddress,
+                     num_rows: int, num_cols: int,
+                     tile_rows: asctile.ConstExpr[int], tile_cols: asctile.ConstExpr[int],
+                     iters: asctile.ConstExpr[int], uf: asctile.ConstExpr[int]):
+    """Numerically stable row softmax, whole row block resident (one load/store).
+
+    Requires ``tile_cols >= num_cols`` and the resident live set within UB capacity.
+    """
+    x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
+    out_gm = asctile.global_tensor(out_ptr, [num_rows, num_cols])
+    slab = tile_rows * iters
+    worker = asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()
+    base = worker * slab
+    end = min(base + slab, num_rows)
+    if base < end:
+        for i in asctile.range(iters, unroll_factor=uf):
+            r_off = base + i * tile_rows
+            rr = min(tile_rows, end - r_off)
+            if rr > 0:  # guard the whole body; no empty tile
+                row = asctile.copy_in(x_gm, [r_off, 0], [tile_rows, tile_cols],
+                                      real_shape=[rr, num_cols], pad_value=float("-inf"))
+                mx = asctile.reduce_max(row, 1, keep_dims=True)
+                e = asctile.exp(row - mx)  # pad lanes: exp(-inf - mx) == 0
+                total = asctile.reduce_sum(e, 1, keep_dims=True)
+                asctile.copy_out(e / total, out_gm, [r_off, 0], real_shape=[rr, num_cols])
+
+
+@asctile.jit
+def softmax_streaming(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddress,
+                      num_rows: int, num_cols: int,
+                      tile_rows: asctile.ConstExpr[int], tile_cols: asctile.ConstExpr[int],
+                      iters: asctile.ConstExpr[int], uf: asctile.ConstExpr[int]):
+    """Numerically stable online streaming row softmax (any ``num_cols``).
+
+    Pass 1 maintains ``(m, s)`` per row over column segments: ``m`` combines with
+    ``asctile.maximum``, ``s`` rescales by ``exp(m_old - m_new)`` and adds the new
+    segment's ``exp(x - m_new)``. Pass 2 re-reads segments and writes ``exp(x - m)/s``.
+    """
+    x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
+    out_gm = asctile.global_tensor(out_ptr, [num_rows, num_cols])
+    slab = tile_rows * iters
+    worker = asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()
+    base = worker * slab
+    end = min(base + slab, num_rows)
+    if base < end:
+        for i in asctile.range(iters, unroll_factor=uf):
+            r_off = base + i * tile_rows
+            rr = min(tile_rows, end - r_off)
+            if rr > 0:
+                mx = asctile.full([tile_rows, 1], float("-inf"), dtype=asctile.float32)
+                total = asctile.zeros([tile_rows, 1], dtype=asctile.float32)
+                for j in asctile.range(asctile.ceildiv(num_cols, tile_cols)):
+                    c_off = j * tile_cols
+                    cw = min(tile_cols, num_cols - c_off)
+                    blk = asctile.copy_in(x_gm, [r_off, c_off], [tile_rows, tile_cols],
+                                          real_shape=[rr, cw], pad_value=float("-inf"))
+                    bf = blk.to(asctile.float32)
+                    mx_new = asctile.maximum(mx, asctile.reduce_max(bf, 1, keep_dims=True))
+                    total = total * asctile.exp(mx - mx_new) + asctile.reduce_sum(
+                        asctile.exp(bf - mx_new), 1, keep_dims=True)
+                    mx = mx_new
+                for j in asctile.range(asctile.ceildiv(num_cols, tile_cols)):
+                    c_off = j * tile_cols
+                    cw = min(tile_cols, num_cols - c_off)
+                    blk = asctile.copy_in(x_gm, [r_off, c_off], [tile_rows, tile_cols],
+                                          real_shape=[rr, cw], pad_value=float("-inf"))
+                    p = asctile.exp(blk.to(asctile.float32) - mx) / total
+                    asctile.copy_out(p.to(blk.dtype), out_gm, [r_off, c_off], real_shape=[rr, cw])
+
+
+@asctile.jit
+def rmsnorm_resident(x_ptr: asctile.GlobalAddress, gamma_ptr: asctile.GlobalAddress,
+                     out_ptr: asctile.GlobalAddress, num_rows: int, num_cols: int,
+                     epsilon: float,
+                     tile_rows: asctile.ConstExpr[int], tile_cols: asctile.ConstExpr[int],
+                     iters: asctile.ConstExpr[int], uf: asctile.ConstExpr[int]):
+    """RMSNorm ``y = (x * rstd * gamma).to(dtype)``, whole row block resident.
+
+    ``rstd = rsqrt(sum(x^2)/num_cols + epsilon)`` in fp32; ``gamma`` loaded once and
+    reused by every row block. Requires ``tile_cols >= num_cols`` within UB capacity.
+    """
+    x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
+    g_gm = asctile.global_tensor(gamma_ptr, [num_cols])
+    out_gm = asctile.global_tensor(out_ptr, [num_rows, num_cols])
+    slab = tile_rows * iters
+    worker = asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()
+    base = worker * slab
+    end = min(base + slab, num_rows)
+    if base < end:
+        gamma = asctile.copy_in(g_gm, [0], [tile_cols], real_shape=[min(tile_cols, num_cols)])
+        for i in asctile.range(iters, unroll_factor=uf):
+            r_off = base + i * tile_rows
+            rr = min(tile_rows, end - r_off)
+            if rr > 0:
+                x = asctile.copy_in(x_gm, [r_off, 0], [tile_rows, tile_cols],
+                                    real_shape=[rr, num_cols], pad_value=0)
+                xf = x.to(asctile.float32)
+                rstd = asctile.rsqrt(asctile.reduce_sum(xf * xf, 1, keep_dims=True) / num_cols + epsilon)
+                y = (xf * rstd * gamma.expand_dims(0)).to(x.dtype)
+                asctile.copy_out(y, out_gm, [r_off, 0], real_shape=[rr, num_cols])
+
+
+@asctile.jit
+def rmsnorm_streaming(x_ptr: asctile.GlobalAddress, gamma_ptr: asctile.GlobalAddress,
+                      out_ptr: asctile.GlobalAddress, num_rows: int, num_cols: int,
+                      epsilon: float,
+                      tile_rows: asctile.ConstExpr[int], tile_cols: asctile.ConstExpr[int],
+                      iters: asctile.ConstExpr[int], uf: asctile.ConstExpr[int]):
+    """RMSNorm streaming over column segments (any ``num_cols``).
+
+    Pass 1 accumulates the fp32 sum of squares (addition, identity 0); pass 2 re-reads
+    each segment, loads the matching ``gamma`` chunk, and writes the normalized output.
+    """
+    x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
+    g_gm = asctile.global_tensor(gamma_ptr, [num_cols])
+    out_gm = asctile.global_tensor(out_ptr, [num_rows, num_cols])
+    slab = tile_rows * iters
+    worker = asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()
+    base = worker * slab
+    end = min(base + slab, num_rows)
+    if base < end:
+        for i in asctile.range(iters, unroll_factor=uf):
+            r_off = base + i * tile_rows
+            rr = min(tile_rows, end - r_off)
+            if rr > 0:
+                ss = asctile.zeros([tile_rows, 1], dtype=asctile.float32)
+                for j in asctile.range(asctile.ceildiv(num_cols, tile_cols)):
+                    c_off = j * tile_cols
+                    cw = min(tile_cols, num_cols - c_off)
+                    blk = asctile.copy_in(x_gm, [r_off, c_off], [tile_rows, tile_cols],
+                                          real_shape=[rr, cw], pad_value=0)
+                    bf = blk.to(asctile.float32)
+                    ss = ss + asctile.reduce_sum(bf * bf, 1, keep_dims=True)
+                rstd = asctile.rsqrt(ss / num_cols + epsilon)
+                for j in asctile.range(asctile.ceildiv(num_cols, tile_cols)):
+                    c_off = j * tile_cols
+                    cw = min(tile_cols, num_cols - c_off)
+                    blk = asctile.copy_in(x_gm, [r_off, c_off], [tile_rows, tile_cols],
+                                          real_shape=[rr, cw], pad_value=0)
+                    g = asctile.copy_in(g_gm, [c_off], [tile_cols], real_shape=[cw])
+                    y = (blk.to(asctile.float32) * rstd * g.expand_dims(0)).to(blk.dtype)
+                    asctile.copy_out(y, out_gm, [r_off, c_off], real_shape=[rr, cw])
