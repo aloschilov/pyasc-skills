@@ -300,7 +300,9 @@ def broadcast_scalar(src_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddr
     src_gm = asctile.global_tensor(src_ptr, [1])
     out_gm = asctile.global_tensor(out_ptr, [out_len])
     scalar = asctile.copy_in(src_gm, [0])
-    # NOTE: ``asctile.full([tile], scalar)`` with a LocalTensor-valued ``scalar`` is
+    # NOTE: ``asctile.full([tile], scalar)`` with the runtime scalar ``scalar`` that a
+    # shape-less ``asctile.copy_in`` returns (installed ``PlainValue``, not a
+    # ``LocalTensor``; installed ``full`` types ``value`` as ``RuntimeNumeric``) is
     # upstream-applied but NOT locally documented/executable in this repo's references.
     # Early compile-probe this exact form on the installed package and revalidate it
     # before adapting; if the probe rejects it, re-query the installed fill/broadcast
