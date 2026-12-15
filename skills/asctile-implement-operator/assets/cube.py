@@ -57,12 +57,17 @@ form follows the applied Cube references (``range(..., unroll_factor=...)``); th
 Vector reference writes the same construct as ``asctile.range(...)`` — keep one form per
 kernel and re-check it on the installed package.
 
-Tail evidence boundary: the static-padded local-tile tail family above is the currently
+Evidence boundary: the static-padded local-tile tail family above is the currently
 validated local structure (applied simulator evidence for M=72, N=80, K=56 in
 ``references/cube.md``). That is compiled/runtime simulator evidence, not a proof based
 on interpreter semantics and not an NPU guarantee; do not claim arbitrary pad values are
-available on this path. No Simulator/NPU compilation or execution was performed or is
-claimed for this asset.
+available on this path. For THIS asset, disposable diagnostic probes compiled and ran
+``gemm_cube_only`` on the Simulator with ``Backend.Model`` / ``Ascend950PR_9599`` /
+arch ``c310`` (diagnostic shapes only); this is not a Verify suite, not an NPU run,
+not a portability claim, and not a boundary/OOB, performance, or publication claim.
+The diagnostic scope covers only the six bodies listed in NOTICE; all other bodies
+remain unprobed in that environment. Revalidate the actual shape, dtype and active
+profile before relying on this structure.
 
 M/N padding versus K padding (do not conflate them). The static padded local tiles pad all
 three axes, but only the M/N pad lanes are harmless by construction: they are DISCARDED by

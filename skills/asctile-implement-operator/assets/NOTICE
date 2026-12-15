@@ -81,6 +81,15 @@ candidate runtime package. Specific adaptations:
   profile values labelled as an example rather than a universal capacity.
 
 No upstream generator, registry, tests, conftest, workspaces, or results files are
-included. No Simulator/NPU compilation or execution was performed or is claimed for
-these reference assets; installed-capability facts remain authoritative in the skill
-references and must be re-queried for the actual dtype/shape/profile.
+included. Installed-capability facts remain authoritative in the skill references and
+must be re-queried for the actual dtype/shape/profile.
+
+Validation evidence scope: disposable Task-5 diagnostic drivers compiled and ran
+specific adapted bodies on the Simulator in ONE validated environment — ``Backend.Model``
+with ``Ascend950PR_9599`` / arch ``c310`` — for exactly these six bodies:
+``elementwise_flat``, ``reduce_max_last``, ``softmax_streaming``, ``gemm_cube_only``,
+``gemm_bias_relu_split_m`` and ``broadcast_scalar``. Every other body (including
+``gemm_bias_relu_split_n`` and all other reduce/rowwise/broadcast/cube variants)
+remains unprobed. Those runs are diagnostic integration probes only: not a Verify suite,
+not an NPU run, not a portability claim, and not a boundary/OOB, performance, or
+publication claim.

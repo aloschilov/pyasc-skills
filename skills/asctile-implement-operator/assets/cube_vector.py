@@ -98,8 +98,14 @@ profile plus ``Launcher.check_memory_overflow`` are authoritative.
 
 Both bodies duplicate the Cube reduction on purpose: this asset defines no shared
 non-jit helper and imports no sibling, and the reduction must stay visible in the
-candidate source. No Simulator/NPU compilation or execution was performed or is claimed
-for this asset.
+candidate source. Evidence boundary: disposable diagnostic probes compiled and ran
+``gemm_bias_relu_split_m`` (not its sibling ``gemm_bias_relu_split_n``) on the
+Simulator with ``Backend.Model`` / ``Ascend950PR_9599`` / arch ``c310``, using
+diagnostic shapes only. This is not a Verify suite, not an NPU run, not a portability
+claim, and not a boundary/OOB, performance, or publication claim.
+``gemm_bias_relu_split_n`` is outside that six-body diagnostic scope and remains
+unprobed in that environment, as does every other body not listed in NOTICE; revalidate
+the actual shape, dtype and active profile before adapting.
 """
 
 from asc.experimental import asctile

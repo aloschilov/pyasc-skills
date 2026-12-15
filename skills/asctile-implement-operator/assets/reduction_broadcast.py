@@ -304,9 +304,12 @@ def broadcast_scalar(src_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddr
     # shape-less ``asctile.copy_in`` returns (installed ``PlainValue``, not a
     # ``LocalTensor``; installed ``full`` types ``value`` as ``RuntimeNumeric``) is
     # upstream-applied but NOT locally documented/executable in this repo's references.
-    # Early compile-probe this exact form on the installed package and revalidate it
-    # before adapting; if the probe rejects it, re-query the installed fill/broadcast
-    # API for a documented substitute rather than guessing one.
+    # One validated-environment run (Backend.Model / Ascend950PR_9599 / c310) compiled
+    # and ran this exact form in a disposable diagnostic probe; that is not an NPU
+    # claim, not a portability claim, and not a full-suite claim. Still compile-probe it
+    # and revalidate on the active profile before adapting; if the probe rejects it,
+    # re-query the installed fill/broadcast API for a documented substitute rather than
+    # guessing one.
     slab = tile * iters
     base = (asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()) * slab
     end = min(base + slab, out_len)
