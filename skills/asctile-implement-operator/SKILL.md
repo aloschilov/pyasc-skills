@@ -65,54 +65,55 @@ template registry.
 
 ## Pattern assets and mechanism-keyed loading
 
-`assets/` holds readable reference kernels and pure-Python tiling helpers for adaptation. They are
-reference assets, not an operator registry, not a template allowlist, and not an infeasibility
-gate. The route references above stay authoritative for installed API and legal constraints; an
-asset never overrides them, and when an asset and the installed package disagree about an
-installed fact, the installed package wins.
+`assets/` holds readable reference kernels and pure-Python tiling helpers, not an operator registry,
+not a template allowlist, and not an infeasibility gate. Route references and the installed package remain
+authoritative for API and legal facts; the installed package wins any disagreement.
 
-Before writing first-candidate code, read the brief's phase graph and load only the assets for the
-phase mechanisms it actually declares. Selection is mechanism-keyed and never by operator name.
+Before writing candidate code, select mechanisms from the brief's phase graph, never operator
+names. Read the selected module assumptions and relevant named body/helper per declared phase;
+unrelated complete bodies in the same module are not default reading.
 
-| Phase mechanism in the brief | Load for adaptation | Notes |
+| Phase mechanism in the brief | Load for adaptation | Select by mechanism |
 |---|---|---|
-| Elementwise math over a logical extent | [assets/elementwise.py](assets/elementwise.py) | contiguous slab plus one masked tail; replace the expression, keep the loop and tail structure |
-| Reduction with partial combine, or broadcast/reuse | [assets/reduction_broadcast.py](assets/reduction_broadcast.py) | sum/max combinators and identity pads, axis-0 ownership, vector/scalar broadcast |
-| Rowwise fused normalization | [assets/rowwise.py](assets/rowwise.py) | row-resident versus streaming softmax and RMSNorm |
-| Cube contraction | [assets/cube.py](assets/cube.py) | complete K reduction, fp32 L0C accumulator, clamped direct store |
-| Cube+Vector composition | [assets/cube.py](assets/cube.py) + [assets/cube_vector.py](assets/cube_vector.py) | manual-split epilogue around a complete Cube reduction |
-| Initial tiling, scheduling, and bank budgeting | the family-relevant section of [assets/tiling.py](assets/tiling.py) | pure helpers with explicit capacities and shapes |
+| Elementwise math over a logical extent | [assets/elementwise.py](assets/elementwise.py) | module assumptions + `elementwise_flat`; replace the expression, preserve coverage/tails |
+| Reduction with partial combine, or broadcast/reuse | [assets/reduction_broadcast.py](assets/reduction_broadcast.py) | module assumptions + the matching named reduction or broadcast body; retain its real combinator/identity |
+| Rowwise fused normalization | [assets/rowwise.py](assets/rowwise.py) | module assumptions + the selected resident/streaming softmax or RMSNorm body |
+| Cube contraction | [assets/cube.py](assets/cube.py) | module assumptions + `gemm_cube_only` for direct-output GEMM |
+| Cube+Vector composition | [assets/cube_vector.py](assets/cube_vector.py) | module assumptions + the relevant SplitByM/SplitByN body; add `cube.py` only for a separate relevant mechanism such as direct Cube output |
+| Initial tiling, scheduling, and bank budgeting | the family-relevant section of [assets/tiling.py](assets/tiling.py) | only the named helpers needed by that family |
 
-- **Vector-only mechanisms** load no Cube asset and no Cube reference; the conditional exception
-  in the route table still governs when `vector.md` is loaded beside `cube-vector.md`.
-- **Composite operators** select per phase and may combine several assets; one asset never implies
-  another, and an asset for one phase is not evidence for a different phase.
-- **Uncovered mechanisms** use free synthesis from the brief and the installed contracts; a
-  missing asset never implies infeasibility and is not a contract defect.
+- **Vector-only mechanisms** load no Cube asset or reference. The route table's conditional
+  exception still governs loading `vector.md` beside `cube-vector.md`.
+- **Composite operators** select per phase and may combine mechanisms; one selected body does not
+  validate another phase.
+- **Uncovered mechanisms** use free synthesis from the brief and installed contracts; a missing
+  asset never implies infeasibility or a contract defect.
 - **Load tiling helpers only for the family that needs them:** alignment, `ceildiv`,
   `positive_grid`, `ub_tile_elems`, and `contiguous_schedule` for Vector mechanisms;
   `cube_base_k`, `cube_l1_k`, and `cube_accumulator_fits` for Cube mechanisms.
-- **Check each asset's explicit assumptions, and re-query whatever it leaves unstated.** An asset
-  docstring states the assumptions that body actually makes — dtype acceptance, alignment,
-  divisibility, capacity, tail handling, and residency limits where the mechanism needs them — and
-  those are not re-checked in the body. Not every asset states every one of them: in particular the
-  Vector slab bodies index a worker as
-  `asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()`, which is valid only
-  under the shared-parent-block model documented in `vector.md` and the asset module notes; the
-  installed index unit and the host coverage derivation that must match it still have to be
-  re-queried for the selected `cv_ratio` and active profile.
-  Treat every unstated assumption as open: re-query the installed package and the route reference,
-  revalidate the stated ones against the brief and the queried active profile, and never copy a body
-  unchanged. An unmet or unverified assumption is a reason to adapt or synthesize, never a reason to
-  copy the body as-is.
-- **No runtime dependency.** The candidate inlines or adapts the selected structure into one
-  self-contained `operator.py`; it never imports an asset, reads an asset file, embeds an asset
-  path, or depends on the skill directory at run time.
-- **Free synthesis still follows the kernel declaration convention.** When no asset covers a
-  mechanism, the route reference states the convention a new kernel must follow — the `@asctile.jit`
-  decorator, `asctile.GlobalAddress` pointer operands, `asctile.ConstExpr[int]` compile-time
-  parameters versus runtime `int` extents, and one installed loop form per kernel — so a
-  synthesized kernel is declared like an adapted one.
+- **Check explicit assumptions and re-query unstated ones.** In particular, the Vector slab
+  expression `asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()` assumes the
+  shared-parent-block model in `vector.md`; a unit-enumerated `block_idx()` instead uses
+  `worker = asctile.block_idx()`. Re-query the index/count units for the selected `cv_ratio` and
+  active profile, and prove host coverage in the same unit. Adapt or synthesize when any assumption
+  is unmet or unverified; never copy a body unchanged.
+- **No runtime dependency.** Adapt selected structure into one self-contained `operator.py`; never
+  import/read an asset, embed its path, or depend on the skill directory at run time.
+
+### Kernel declaration convention
+
+Use this convention for both adapted and free-synthesized kernels:
+
+- declare a module-level `@asctile.jit` function, called only from `launch`;
+- accept GM operands as `asctile.GlobalAddress` pointers and construct tensors at true logical
+  extents with `asctile.global_tensor(ptr, shape)`;
+- make tiles, planned trip counts, flags, and unroll factors `asctile.ConstExpr[int]` parameters;
+  keep runtime extents as runtime `int` scalars;
+- observed loop spelling is route/source-specific: Vector examples and Cube/mixed free-synthesis
+  guidance use `asctile.range(...)`, while the complete Cube and mixed executable bodies use bare
+  `range(..., unroll_factor=...)`. These spellings are observations, not proof of
+  interchangeability. Recheck the installed signature and use one installed-supported form per
+  kernel, with integer `unroll_factor >= 1` and indexing intrinsics in their queried units.
 
 ## Canonical source-only candidate contract
 
@@ -204,32 +205,21 @@ values-only edit cannot silently change structure:
   invariant; an edit that would violate a stated constraint is not a permitted value change and
   belongs to a new candidate with new evidence.
 
-The shape of the convention, as an illustration rather than a required spelling:
+A symbolic dependency such as tile → tile count → grid is enough to review the convention; every
+dependent quantity remains an expression of its named source values.
 
-```python
-_VARIANTS = {"tail": {"tile": 512, "uf": 2}}        # per-variant literal-table entries
-tile = _VARIANTS[variant]["tile"]                   # one named source definition
-uf = _VARIANTS[variant]["uf"]
-tiles = -(-n // tile)                               # dependent quantities are expressions
-grid = min(Launcher.get_core_num(), tiles)          # host launch bound; kernel indexing uses
-#                                                    the selected mapping's installed indices
-```
-
-This convention prepares a future values-only Tune role. It does not authorize anyone to change
-algorithms, derivations, semantics, or constraints: those remain Design-owned, and surface or
-derivation changes remain Implement-owned. No TUNE.md and no Tune skill exist in this repository,
-and the deferred Tune boundary is unchanged.
+Design owns semantics, structure, and constraints; Implement owns concrete code and derivations.
+A future Tune role owns values only: it may edit permitted named values within those constraints,
+not algorithms, derivations, semantics, or constraints. No TUNE.md and no Tune skill exist in this
+repository, and the deferred Tune boundary is unchanged.
 
 ## Procedure
 
 Work in this order.
 
-1. **Select mechanisms and load only the assets they need.** Before writing any candidate code,
-   read the brief's phase graph, decide which phase mechanisms it declares, and load only the
-   assets for those mechanisms plus the matching route references. Check each selected asset's
-   stated assumptions against the brief, the queried active profile, and the installed package, and
-   re-query whatever the asset leaves unstated; adapt the structure, or synthesize freely when no
-   asset covers the mechanism. The candidate stays self-contained and never imports an asset.
+1. **Select mechanisms and references.** Before writing candidate code, follow the mechanism-keyed
+   loading and assumption checks above. Adapt the relevant named body/helper or synthesize freely;
+   the candidate stays self-contained and never imports an asset.
 2. **Choose exact source values.** Stay inside the brief's structure and tile constraints. Derive
    per-variant tile values, loop/unroll counts, launch bounds/grid, and options from actual shapes,
    dtypes, queried active-profile resources, and the selected boundary strategy. Keep runtime

@@ -6,118 +6,41 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Cube+Vector mixed GEMM+bias+ReLU reference kernels (AIC + AIV) for Implement to adapt.
+"""Cube+Vector mixed GEMM+bias+ReLU complete reference kernels.
 
-Reference asset, NOT a runtime package: no ``launch``, no GM output allocation, no host
-padding, no sibling import. The candidate ``operator.py`` inlines/adapts a body, owns the
-single launch boundary, and receives Verify-supplied ``c_ptr``/``bias_ptr`` storage. Read
-this together with ``references/cube.md`` (operand path, fp32 L0C accumulation, K loop,
-grid, memory checks, Cube tail rules) and ``references/cube-vector.md`` (composition).
+Reference asset, not a runtime package: no ``launch``, host output allocation/padding,
+shared runtime helper, or sibling import. Select the relevant complete SplitByM or
+SplitByN body. ``references/cube.md`` owns Cube rules and empty-extent semantics;
+``references/cube-vector.md`` owns composition and task/shard mapping.
 
-Declared phase graph for the applied GEMM+bias+ReLU example:
+Phase graph: ``A,B: GM -> L1 -> L0A/L0B -> fp32 L0C``; bias ``GM -> UB``; result
+``L0C -> UB manual split -> fp32 add/broadcast -> ReLU -> one fp16 cast -> GM``.
+A direct L0C store or L0C bias/ReLU would bypass the required Vector phase. Manual
+split and CV strategy are alternatives; these plain split transfers precede separate
+UB operations under the applied FixPipe restriction in the route references.
 
-    A/B:  GM -> L1 -> L0A/L0B -> fp32 L0C accumulator        (Cube, complete K reduction)
-    bias: GM -> UB                                            (Vector operand, NOT BT)
-    out:  L0C -> UB (plain manual split) -> fp32 (+ broadcast bias) -> ReLU -> one fp16
-          cast -> GM
+Assumptions: positive ``m,n,k`` and launch-derived logical-task grid; SplitByM needs
+even ``base_m`` and both AIVs read shared valid bias columns, while SplitByN needs
+``base_n`` divisible by 32 elements and each AIV guards/reads its own bias columns.
+Rank-2 UB last dimensions separately satisfy 32-byte alignment. Whole empty M/N
+sub-tile guards dominate all work; per-shard guards suppress invalid accesses/stores.
 
-A direct L0C->GM store, a ``matmul``/``zeros_acc`` bias operand, or ``asctile.relu`` on
-L0C would bypass the mandated Vector phase; a cast or copy through UB alone would not
-establish the epilogue either. The add and the ReLU consume the Cube result as UB
-operations in fp32, and the ONLY cast to the output dtype is the final one after ReLU.
+The observed same-task mapping is ``block_idx()/sub_block_num()`` with
+``block_num()`` as logical-task step. Re-query index/count units and prove every
+wrapped logical task is stored exactly once. Use bare
+``range(..., unroll_factor=...)`` as in these complete bodies and the canonical
+kernel declaration convention. Budget independent L0A/L0B/L0C/L1/UB live sets from
+actual shapes and active-profile compiler consumption.
 
-Manual distribution, not CV strategy. Each kernel uses ONE coherent style: a plain
-``asctile.copy(..., location=UB, distrib=SplitByM|SplitByN)`` with an explicit
-``distrib`` and no ``shape`` argument (omit it or pass exactly the split result shape).
-``with asctile.cv_strategy(...)`` is deliberately absent: an explicit ``distrib`` inside
-a CV region is rejected, and a CV-managed store cannot use ``real_shape``, which these
-clamped per-shard tail stores require. Manual and CV are alternatives, never stacked.
+M/N clamping discards result lanes only and proves neither input-read nor
+physical-store safety. K tails require revalidated zero contribution or both
+``k_L1`` dividing ``k`` and ``base_k`` dividing ``k_L1``; see ``references/cube.md``.
 
-Assumptions and restrictions (bind them at the call site; the bodies do not re-check):
-  * ``cv_ratio=2`` with one Cube sub-core and two Vector sub-cores per AIC, so both AIVs
-    cooperate on one logical output tile. The logical task index is
-    ``asctile.block_idx() / asctile.sub_block_num()`` and the grid is launched for
-    logical tasks, NOT ``tasks * 2``; ``sub_block_idx()`` is used only for the local
-    half-tile offset. At ``cv_ratio=1`` the same formula reduces to the ordinary Cube
-    mapping.
-  * SplitByM requires ``base_m`` EVEN; the per-AIV UB result is ``[half_m, base_n]`` and
-    both AIVs read the SAME bias columns at ``[n_off]``.
-  * SplitByN requires ``base_n`` divisible by 32 elements (the split-result rule); the
-    per-AIV UB result is ``[base_m, half_n]`` and each AIV reads its OWN bias columns.
-  * Separately, every rank-2+ UB GM load/store needs its last local dimension aligned to
-    32 bytes (16 fp16 or 8 fp32 elements); ``real_shape`` rank must equal the local rank
-    and no extent may exceed the local shape.
-  * Applied FixPipe restriction: in the recorded compile context, all six tested
-    SplitByM/SplitByN copies with fused ReLU and/or quantization were rejected with
-    ``'asctile.copy_fixpipe' op cannot have relu/quantize and dual destination enabled
-    at the same time``. The split transfer here is therefore PLAIN, and add, ReLU and the
-    output cast are separate UB operations. This is compile-only evidence, not a
-    runtime-correctness or profile-portability claim.
-  * these bodies assume positive dimensions ``m``, ``n``, ``k`` > 0; the grid is a
-    positive ``block_num <= min(Launcher.get_core_num(), tiles_num)`` and indexing uses
-    ``asctile.block_num()``/``asctile.block_idx()``. Loop form follows the applied Cube
-    references (``range(..., unroll_factor=...)``); keep one form per kernel.
-
-Empty extents are not one case. ``m == 0`` or ``n == 0`` is an EMPTY OUTPUT: the declared
-``[m, n]`` output has no elements, so the host returns the supplied empty storage with no
-launch, before deriving a positive grid. ``m > 0`` and ``n > 0`` with ``k == 0`` is NOT an
-empty output: the ``[m, n]`` result is nonempty and every element must still be written —
-GEMM+bias+ReLU over an empty contraction domain writes ``relu(bias)`` for every row of the
-output. These bodies do not implement that case; they assume positive dimensions. A brief
-that permits ``k == 0`` must select a K-zero branch before launch calculation and define the
-identity/epilogue implementation (bias broadcast plus ReLU stored across the true ``[m, n]``
-extent) that the candidate performs through the brief-defined execution path; it must not route
-the required writes through the empty-output zero-launch no-access branch, and host-only writes
-are never authoritative.
-
-Grid-index units (REQUIRED assumption — the formula alone does not imply it). The same-task
-mapping above is correct only when ``asctile.block_idx()`` is SUB-BLOCK-SENSITIVE at
-``cv_ratio=2`` (each AIV unit observes its own index, so dividing by ``sub_block_num()``
-collapses the two AIVs of one AIC back to ONE logical task) while ``asctile.block_num()``
-is the LAUNCHED LOGICAL-TASK COUNT. The step in these bodies is ``asctile.block_num()``. If
-the installed ``block_num()`` is instead UNIT-SENSITIVE (it counts AIV units), start and step
-would be in different units and the step MUST become
-``asctile.block_num() / asctile.sub_block_num()``. Do not rewrite this locally documented
-formula blindly: re-query the installed block/sub-block index semantics for the active
-profile and keep ``start`` and the step in ONE unit.
-Coverage proof required before adapting: with ``tiles_num`` GREATER than the launched logical
-block count (so the grid-stride loop actually wraps), enumerate ``start + i * step`` for every
-logical task and show that every output tile is stored EXACTLY once — a step that is too large
-leaves tiles unwritten, a step that is too small stores tiles twice.
-
-M/N padding versus K padding (do not conflate them). The static padded local tiles pad all
-three axes, but only the M/N pad lanes are harmless by construction: they are DISCARDED by
-the clamped ``real_shape`` stores and never reach GM. A padded K lane is different — it
-MULTIPLIES INTO REAL OUTPUT LANES through ``matmul_acc``, so this static-padded family is
-valid only when out-of-extent K reads CONTRIBUTE ZERO. This asset requests no such zero (a
-masked Cube load is unavailable on BT/L1/L0A/L0B), so that is an assumption to revalidate on
-the ACTIVE profile, not a universal runtime claim: when the recorded evidence does not cover
-the K tail of the actual shape, either revalidate that out-of-extent K reads contribute zero
-on the active profile or use a legal structure that removes the out-of-extent K read at BOTH
-K levels: ``k_L1`` DIVIDING ``k`` AND ``base_k`` DIVIDING ``k_L1``, i.e.
-``ceildiv(k, k_L1) * k_L1 == k`` AND ``ceildiv(k_L1, base_k) * base_k == k_L1``.
-``k_L1`` DIVIDING ``k`` ALONE IS NOT SUFFICIENT: the inner loop still runs
-``ceildiv(k_L1, base_k)`` L0 slices per slab, so a ``base_k`` that does not divide ``k_L1``
-READS PAST THE STAGED L1 SLAB even when the outer GM->L1 load is exactly in extent. Only
-both conditions together prove that no out-of-extent K read exists at either K level.
-
-Independent bank budgets: L0A (A operand tiles only), L0B (B operand tiles only), L0C
-(fp32 accumulators), L1 (all live A/B staging tiles) and UB (the split accumulator, the
-bias operand, its broadcast, and the live add/ReLU/cast intermediates) are budgeted
-separately — never pool L0A+L0B. The applied Ascend950PR_9599/C310 example values are UB
-253952, L1 524288, L0A/L0B 65536 each, L0C 262144, BT 4096 bytes; the queried active
-profile plus ``Launcher.check_memory_overflow`` are authoritative.
-
-Both bodies duplicate the Cube reduction on purpose: this asset defines no shared
-non-jit helper and imports no sibling, and the reduction must stay visible in the
-candidate source. Evidence boundary: disposable diagnostic probes compiled and ran
-``gemm_bias_relu_split_m`` (not its sibling ``gemm_bias_relu_split_n``) on the
-Simulator with ``Backend.Model`` / ``Ascend950PR_9599`` / arch ``c310``, using
-diagnostic shapes only. This is not a Verify suite, not an NPU run, not a portability
-claim, and not a boundary/OOB, performance, or publication claim.
-``gemm_bias_relu_split_n`` is outside that six-body diagnostic scope and remains
-unprobed in that environment, as does every other body not listed in NOTICE; revalidate
-the actual shape, dtype and active profile before adapting.
+Evidence boundary: recorded disposable ``Backend.Model`` / Ascend950PR_9599 / c310
+probes covered ``gemm_bias_relu_split_m`` only; ``gemm_bias_relu_split_n`` and other
+profiles remain unprobed there. This is not a Verify suite, not an NPU run, not a
+portability claim, and not a boundary/OOB, performance, or publication claim.
+Revalidate the selected body and active profile.
 """
 
 from asc.experimental import asctile

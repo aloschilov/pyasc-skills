@@ -21,14 +21,12 @@ or a permission list. Manual `SplitByM` at `cv_ratio=2` is one applied example. 
 available when the brief selects them and the required compile/runtime evidence validates
 the actual mechanism.
 
-Adaptable reference assets are [assets/cube_vector.py](../assets/cube_vector.py) for complete
-mixed bodies — a complete Cube reduction plus a plain manual L0C→UB `SplitByM`/`SplitByN`
-epilogue with per-shard origins and empty-shard guards — read together with
-[assets/cube.py](../assets/cube.py). They are reference assets — readable adaptation material,
-not authority: the installed facts in `cube.md`, this file, and the installed package decide
-every API and legal question, and the asset's explicit assumptions must be revalidated for the
-actual dtype, shape, and active profile. The candidate inlines or adapts a body; it never imports
-an asset.
+For a manual mixed epilogue, read the module assumptions and relevant complete SplitByM/SplitByN
+body in [assets/cube_vector.py](../assets/cube_vector.py); each already contains its complete Cube
+reduction. Add [assets/cube.py](../assets/cube.py) only for a separate relevant mechanism such as
+direct Cube output. These assets are readable adaptation material, not authority: `cube.md`, this
+file, and the installed package decide API/legal questions. Revalidate local assumptions for the actual
+dtype, shape, and active profile; the candidate adapts a body but never imports an asset.
 
 ## Route invariant and output boundary
 
@@ -198,12 +196,11 @@ independent regions require their own compile evidence.
 
 ## Applied manual epilogue and tail-store pattern
 
-A complete adaptable body for this epilogue — plain manual L0C→UB `SplitByM`/`SplitByN`, fp32
-bias broadcast, fp32 add and ReLU, exactly one final cast, per-shard GM origins, and empty-shard
-guards — is in [assets/cube_vector.py](../assets/cube_vector.py). It assumes `base_m` is even
-(SplitByM) or `base_n` divisible by 32 elements (SplitByN), and that the rank-2 UB store's last
-dimension satisfies the separate 32-byte alignment rule. It is an epilogue fragment, not a
-replacement for the Cube loop. The rules that stay here:
+Select the relevant complete body in [assets/cube_vector.py](../assets/cube_vector.py): each pairs
+a complete Cube reduction with plain manual L0C→UB `SplitByM`/`SplitByN`, fp32 bias broadcast,
+fp32 add and ReLU, one final cast, per-shard GM origins, and empty-shard guards. It assumes
+`base_m` is even (SplitByM) or `base_n` divisible by 32 elements (SplitByN), and that the rank-2 UB
+store's last dimension satisfies the separate 32-byte alignment rule. The rules that stay here:
 
 - `real_shape` without `pad_value` on the UB bias load supplies zero padding, which is the
   additive identity. The Cube operand zero-padding rules remain those in `cube.md`; do not
@@ -223,11 +220,9 @@ replacement for the Cube loop. The rules that stay here:
 
 ## Vector numerics, UB shapes, and budgets
 
-- A mixed-route phase that no asset covers is free-synthesized, and its kernel follows the
-  declaration convention in `cube.md` (`@asctile.jit`, `asctile.GlobalAddress` pointer operands,
-  `asctile.ConstExpr[int]` compile-time parameters versus runtime `int` extents, and one installed
-  `asctile.range(...)` loop form per kernel); load `vector.md` for the pure-Vector convention only
-  under the conditional exception above.
+- A mixed-route phase that no asset covers is free-synthesized under the canonical
+  [kernel declaration convention](../SKILL.md#kernel-declaration-convention). The complete mixed
+  bodies use bare `range(...)`; load `vector.md` only under the conditional exception above.
 
 - For the applied fp16 GEMM+bias+ReLU numeric contract, preserve the Cube result in
   **fp32** on L0C→UB, convert fp16 bias to fp32, perform `acc + bias` and then ReLU in
@@ -247,6 +242,10 @@ replacement for the Cube loop. The rules that stay here:
 - Rank-2+ UB GM loads/stores require the last local dimension aligned to **32 bytes**
   (16 fp16 or 8 fp32 elements); this is distinct from SplitByN's 32-element constraint.
   `real_shape` rank must equal the local rank and no extent may exceed the local shape.
+- **Independent UB result stores:** establish preservation across successive stores, including the
+  same writer, and physical boundary/guard safety through the final partial line for the active
+  profile. Never pad or replace the exact supplied output storage; logical clamps alone establish
+  neither obligation.
 - Query UB capacity for the selected active profile; **253952 bytes** is only the validated
   Ascend950PR_9599 example. Count all simultaneously live per-AIV tiles: the split/full
   accumulator, every Vector operand/broadcast, live operation/cast intermediates, and any carried

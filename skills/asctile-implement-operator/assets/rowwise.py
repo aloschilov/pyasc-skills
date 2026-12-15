@@ -6,87 +6,49 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Row-wise fused reference kernels: softmax / RMSNorm (AIV role), for Implement.
+"""Row-wise fused reference kernels: softmax / RMSNorm (AIV role).
 
-Reference asset, NOT a runtime package: no ``launch``, no GM output allocation, no
-sibling import. The candidate inlines/adapts the selected structure and owns the
-launch boundary and Verify-supplied outputs. See ``references/vector.md``.
+Reference asset, not a runtime package: no ``launch``, GM output allocation, or
+sibling import. Design selects resident versus streaming structure; Implement binds
+values and checks the exact live set against active-profile UB capacity and compiler
+consumption. ``references/vector.md`` owns installed contracts.
 
-Two residency structures (Design selects; Implement binds the tile values), with the
-queried active-profile UB capacity and compiler memory check authoritative:
-  The generic tile-count inequalities in Design's guidance are only coarse shorthand;
-  they do NOT bind these bodies. Legal only if the sum of every simultaneously
-  live UB tensor listed below (plus any compiler temporaries) fits the queried
-  active-profile UB capacity, and the compiled kernel passes
-  ``Launcher.check_memory_overflow``.
+Resident live inventory per row block: input ``[tile_rows,tile_cols]`` at input
+dtype; fp32 working and exp/normalization tiles at that same local shape; fp32 row
+statistics ``[tile_rows,1]``; output ``[tile_rows,tile_cols]`` at declared output
+dtype; and for RMSNorm a persistent gamma ``[tile_cols]`` at gamma dtype plus its
+broadcast. ``tile_cols >= num_cols``; count every simultaneously live physical buffer,
+not a fixed number of row tiles.
 
-  RESIDENT live set (softmax_resident / rmsnorm_resident, per row block):
-    * input tile ``[tile_rows, tile_cols]`` at the input dtype;
-    * fp32 working tile ``[tile_rows, tile_cols]`` (the promoted loaded row);
-    * fp32 exp / normalization tile ``[tile_rows, tile_cols]`` (softmax exp and
-      divided result; RMSNorm fp32 product);
-    * fp32 row-statistic tiles ``[tile_rows, 1]`` (softmax max and sum; RMSNorm rstd);
-    * cast output tile ``[tile_rows, tile_cols]`` at the declared output dtype;
-    * RMSNorm only: the ``gamma`` tile ``[tile_cols]`` at its input dtype, live across
-      row blocks, and its broadcast rank-1-to-rank-2 use.
-    ``tile_cols >= num_cols``; count ALL of these tensors, not just two row tiles.
-  STREAMING live set (softmax_streaming / rmsnorm_streaming, peak pass):
-    * persistent fp32 row partials ``[tile_rows, 1]``: ``(mx, total)`` for softmax or
-      ``ss`` (and ``rstd`` in pass 2) for RMSNorm;
-    * pass 1 (online max/sum or sum-of-squares): input segment ``[tile_rows,
-      tile_cols]`` at the input dtype, fp32 working copy ``[tile_rows, tile_cols]``,
-      fp32 exp segment (softmax) or fp32 squared product (RMSNorm) ``[tile_rows,
-      tile_cols]``, and fp32 partials/temporaries ``[tile_rows, 1]`` (reduction
-      results, ``mx_new``, rescaled total, ``exp(mx - mx_new)``);
-    * pass 2 (normalize/store): input segment ``[tile_rows, tile_cols]`` at the input
-      dtype, fp32 working copy ``[tile_rows, tile_cols]``, fp32 exp segment /
-      normalization ``[tile_rows, tile_cols]``, and cast output segment ``[tile_rows,
-      tile_cols]`` at the declared output dtype; RMSNorm also loads the matching
-      ``gamma`` segment ``[tile_cols]`` at its input dtype;
-    * both passes keep the persistent row partials live and may keep other
-      simultaneously live UB temporaries; size the tile for the larger pass plus all
-      persistent partials, then confirm with the queried active-profile UB capacity and
-      ``Launcher.check_memory_overflow``.
-    A row too wide for UB REQUIRES streaming, never an impossible smaller resident tile.
-    ``tile_cols`` is the segment extent; only the last segment of a row is ragged.
+Streaming live inventory: persistent fp32 row partials ``[tile_rows,1]`` —
+``(mx,total)`` for softmax or ``ss`` (plus ``rstd`` in pass 2) for RMSNorm; each
+pass's input segment at input dtype and fp32 working/exp/squared/normalization tiles
+at ``[tile_rows,tile_cols]``; reduction temporaries ``[tile_rows,1]``; and in pass 2
+the output segment at declared output dtype plus gamma ``[tile_cols]`` at gamma dtype.
+Size for the larger pass plus persistent partials. A row too wide for UB requires
+streaming with a feasible segment extent, never an impossible smaller resident tile.
 
-Numerical stability and identities:
-  * Dtype boundary: every normalized store casts to the declared output dtype
-    ``out_gm.dtype``; never assume the input and output dtypes are equal.
-  * softmax subtracts the row max before ``exp``. The resident variant promotes the
-    loaded row to an explicit fp32 working row BEFORE max/exp/sum and casts the
-    normalized result to the output dtype on store; the streaming variant computes
-    in fp32 segments. Pad lanes use ``-inf`` so
-    ``exp(-inf - mx) == 0`` contributes nothing to the sum; stores clamp to the true
-    extent. The streaming variant is the online single-pass ``(m, s)`` form: the max
-    combinator is ``asctile.maximum`` and the running sum is rescaled by
-    ``exp(m_old - m_new)`` whenever the max advances; sum partials combine by addition.
-    Select the online rescaling only when the brief's precision policy allows it;
-    a multi-pass (max sweep, then sum sweep, then normalize) variant is the alternative.
-  * RMSNorm accumulates the sum of squares in fp32 (addition, identity 0, pad 0) and
-    applies ``rstd = rsqrt(mean(x^2) + epsilon)``; ``gamma`` is the per-column weight.
+Numerics: every store casts to ``out_gm.dtype``. Softmax subtracts row max before
+``exp``; resident promotes before max/exp/sum and streaming computes in fp32 segments.
+``-inf`` pads contribute zero after exp. Online statistics combine max with
+``asctile.maximum`` and rescale the running sum by ``exp(m_old-m_new)`` before adding;
+use multi-pass max/sum sweeps when the precision policy disallows online rescaling.
+RMSNorm accumulates fp32 sum of squares with identity/pad 0 and applies
+``rsqrt(mean(x^2) + epsilon)`` before gamma and the declared output cast.
 
-Assumptions: finite inputs (an all-``-inf`` row is an empty-domain/special-value case
-owned by the brief, not handled here); ``num_rows > 0`` and ``num_cols > 0`` (zero
-extents are the host zero-launch branch); rows independent; row stats kept as
-``[tile_rows, 1]`` so they broadcast unambiguously over ``[tile_rows, tile_cols]``.
+The decomposed multiplication assumes gamma has a type/precision compatible with the
+fp32 normalized value. Verify or convert gamma per the brief and installed binary-op
+rules; budget any extra live conversion tile rather than adding an unconditional cast.
 
-Worker index (installed assumption — re-query the installed package for the selected
-``cv_ratio`` and active profile; no formula here is universal). Every body below indexes
-``worker = asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()``, which
-is valid only under the shared-parent-block model: ``block_idx()`` must be the index of the
-parent block shared by that block's Vector sub-blocks, and ``sub_block_idx()`` distinguishes
-those units — the multiplication needs a shared parent block index precisely because
-``sub_block_idx()`` distinguishes units. When the installed ``block_idx()`` is instead
-unit-enumerated (each Vector unit already observes its own distinct index), it must not be
-multiplied again: distinct unit indices multiplied by ``sub_block_num()`` and added to their
-sub-index produce unique but sparse worker ids, not collisions. Sparse ids violate the dense
-``[0, launched_workers)`` assumption — ids inside the launched range are skipped and larger
-ids can exceed it — leaving coverage gaps. Under that model the legal dense enumeration is
-``worker = asctile.block_idx()``. Either way the enumeration must be dense and unique over
-exactly the launched workers, and the host worker count and host coverage derivation must be
-in the same unit. These slab bodies never read ``asctile.block_num()``;
-coverage is a host-side obligation.
+Assumptions: finite inputs (all-``-inf`` and other special values belong to the brief),
+positive row/column extents, independent rows, and ``[tile_rows,1]`` statistics that
+broadcast over ``[tile_rows,tile_cols]``. Zero extents use host empty-domain branches.
+
+Worker assumption: bodies use the shared-parent-block expression
+``block_idx() * sub_block_num() + sub_block_idx()``. Under unit-enumerated
+``block_idx()``, use ``worker = block_idx()``. Re-query installed units, require dense
+unique ``[0,W)`` IDs and disjoint slabs, and derive host coverage in the same unit;
+idle workers do no work and these bodies need not read ``block_num()``.
 """
 
 from asc.experimental import asctile
@@ -102,11 +64,6 @@ def softmax_resident(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddres
     Requires ``tile_cols >= num_cols`` and the resident live set within UB capacity.
     Computes in an explicit fp32 working row: the loaded row is promoted to fp32
     BEFORE max/exp/sum, and the normalized result casts to the output dtype on store.
-
-    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
-    under the shared-parent-block model of this module's worker-index note; under a
-    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
-    worker count.
     """
     x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     out_gm = asctile.global_tensor(out_ptr, [num_rows, num_cols])
@@ -140,11 +97,6 @@ def softmax_streaming(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddre
     ``asctile.maximum``, ``s`` rescales by ``exp(m_old - m_new)`` and adds the new
     segment's ``exp(x - m_new)``. Pass 2 re-reads segments and writes ``exp(x - m)/s``
     cast to the declared output dtype ``out_gm.dtype``.
-
-    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
-    under the shared-parent-block model of this module's worker-index note; under a
-    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
-    worker count.
     """
     x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     out_gm = asctile.global_tensor(out_ptr, [num_rows, num_cols])
@@ -190,11 +142,6 @@ def rmsnorm_resident(x_ptr: asctile.GlobalAddress, gamma_ptr: asctile.GlobalAddr
     ``rstd = rsqrt(sum(x^2)/num_cols + epsilon)`` in fp32; the normalized output casts
     to the declared output dtype ``out_gm.dtype`` on store; ``gamma`` loaded once and
     reused by every row block. Requires ``tile_cols >= num_cols`` within UB capacity.
-
-    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
-    under the shared-parent-block model of this module's worker-index note; under a
-    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
-    worker count.
     """
     x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     g_gm = asctile.global_tensor(gamma_ptr, [num_cols])
@@ -231,11 +178,6 @@ def rmsnorm_streaming(x_ptr: asctile.GlobalAddress, gamma_ptr: asctile.GlobalAdd
     Pass 1 accumulates the fp32 sum of squares (addition, identity 0); pass 2 re-reads
     each segment, loads the matching ``gamma`` chunk, and writes the normalized output
     cast to the declared output dtype ``out_gm.dtype``.
-
-    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
-    under the shared-parent-block model of this module's worker-index note; under a
-    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
-    worker count.
     """
     x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     g_gm = asctile.global_tensor(gamma_ptr, [num_cols])

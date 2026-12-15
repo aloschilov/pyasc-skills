@@ -1,37 +1,17 @@
 # Design reference: structural pattern guidance
 
-This guide gives Design proven **structural** alternatives for common computational
-pattern families. It is loaded after semantic extraction and installed-capability
-analysis and before structural synthesis, as directed by [SKILL.md](../SKILL.md) and
-[routing.md](routing.md). It selects structures, ownership, residency, boundary
-behavior, and symbolic parameter families — never final tile, unroll, or grid numbers.
-
-Installed API rules (dtype acceptance, transfer paths, capacity queries, applied
-compile restrictions) stay authoritative in [feasibility.md](feasibility.md). This
-guide restates none of them; query the installed package for every API fact a
-structure relies on. Brief construction and the nine required headings stay in
-[routing.md](routing.md).
+Use these structural alternatives after semantic/capability analysis and before synthesis, as
+directed by [SKILL.md](../SKILL.md) and [routing.md](routing.md). Installed API and applied-compile
+facts stay in [feasibility.md](feasibility.md); the nine brief headings stay in routing.md.
 
 ## How to use this guide
 
-- **Guidance, not a registry.** Considering applicable families is required; reusing
-  one is conditional on the semantics, installed capabilities, the brief, and boundary
-  constraints. There is no operator-name registry and no template allowlist. A pattern
-  name describes a structure, never an operator identity or a permission gate.
-- **Missing patterns never imply infeasibility.** When no family fits, synthesize
-  freely from the semantics and installed contracts (family 7). Infeasibility still
-  requires the installed-contradiction proof standard in feasibility.md.
-- **Structures and symbols only.** Design never chooses final tile, unroll, or grid
-  numbers; those values belong to Implement. Each family names its tunable structural
-  parameter families symbolically so Implement can later bind each value from one
-  source definition and derive dependent quantities as expressions.
-- **Markdown only.** Design never reads Python assets under
-  `skills/asctile-implement-operator/assets/`. Those reference kernels are
-  Implement-owned; this guide is the complete Design-side pattern input.
-- **Record rationale in existing sections.** Carry the selected family (or free
-  synthesis), the compared alternatives, and the selection rationale into the brief's
-  existing **Route and phase graph** and **Tile constraints and assumptions** sections.
-  Add no new brief headings; the nine required headings are unchanged.
+Considering applicable families is required; reusing one is conditional on semantics, installed
+capabilities, and boundaries. This is guidance, not a registry or allowlist: a family is neither an
+operator identity nor a permission gate. When none fits, synthesize freely under family 7 and the
+feasibility proof standard. Record the compared alternatives and rationale in the existing
+**Route and phase graph** and **Tile constraints and assumptions** sections. Design chooses symbolic
+structure only, never final tile/unroll/grid values, and never reads Implement's Python assets.
 - **Ragged extents.** In this project, *ragged* means logical extents not aligned to
   local tiles — partial first/last tiles and trailing tails — not necessarily a
   variable-length row representation. Every family handles ragged extents with
@@ -166,75 +146,29 @@ verdict. Symbolic parameters: `rows_per_block`, and either `row_tile` (resident)
 
 ### Wide-row softmax comparison (symbolic)
 
-Semantics: `out[r, :] = softmax(x[r, :])` over `C` columns, rows independent, dtype and
-precision policy from the brief. Residency legality is the **sum of the simultaneously live
-physical tile footprints**, not a fixed count of row tiles: count only buffers that are live
-together at the peak point, each once, at its own dtype and at its **actual shared/symbolic
-physical local extent**, for the symbolic row-block size `rows_per_block`. A local extent is
-the actual local tensor shape the selected structure uses, not a fresh alignment of logical
-`C` for each dtype: an extent-preserving promotion or cast keeps the same local shape. For
-example, a `C=17` fp16 input loaded at an aligned local width of 32 columns costs 64 bytes
-per row, and promoting that loaded row to fp32 keeps the 32-column local shape, so the fp32
-working tile costs 128 bytes per row, not the 96 bytes obtained by independently aligning
-`C` to fp32's 8-element/32-byte unit (24 elements). For an unpromoted same-extent pair, a
-`C=9` fp32 local tile aligns to 16 elements (64 bytes per row), so two aligned row tiles cost
-128 bytes, not `2 * 9 * 4 = 72` bytes. The input tile, any promoted working tile, the output
-tile, and the auxiliary buffers are separate physical buffers with separate dtypes; include
-only the buffers simultaneously live at the peak point. The `2 * row_bytes` shorthand is
-retained only for the scoped special case stated in the block below, where `row_bytes` is the
-physical aligned row footprint, never logical `C * sizeof(dtype)`. Streaming counts the same
-way: every segment tile live in the peak pass, plus the partials, since the normalize pass
-holds its segment tiles live at once, each at its actual shared symbolic local segment
-extent. The auxiliary terms are:
+For `out[r,:] = softmax(x[r,:])`, rows are independent and `C` is the semantic row extent, not a
+tuning choice. For resident and streaming structures alike, the general inequality is **sum of
+simultaneously live physical bytes at each phase <= queried_active_profile_UB_capacity**; the peak
+over phases must fit. Count each distinct live buffer once at its actual local shape and dtype,
+including copies, workspaces, and persistent partials. Promotion preserves local extent: do not
+independently realign logical `C` for each dtype.
 
-- `resident_aux_bytes`: total bytes of all auxiliary buffers simultaneously live with
-  the row tiles — running partials such as the row max/sum plus any exp or normalization
-  workspace the selected phases keep live; zero when the structure keeps none.
-- `streaming_aux_bytes`: total bytes of the running partials and per-pass workspace live
-  alongside the segment tiles — for example `(m, s)` and any rescaling workspace of the
-  online variant; zero when none.
+A short structural comparison:
 
-```text
-physical tile footprints (count each buffer once, only while simultaneously live at the peak
-point, at its own dtype and its actual shared/symbolic physical local extent; rows_per_block
-is the symbolic row-block size, unit(d) is the 32-byte unit in elements of dtype d, and each
-local extent is the structure's actual aligned local width, NOT an independent align_up(C,
-unit(d)) per dtype; an extent-preserving promotion/cast keeps the same local extent):
-  in_tile_bytes      = rows_per_block * local_extent_in      * sizeof(in_dtype)
-  working_tile_bytes = rows_per_block * local_extent_working * sizeof(working_dtype)
-  out_tile_bytes     = rows_per_block * local_extent_out     * sizeof(out_dtype)
+- **Resident:** the whole-row live set must fit, including input, working/promoted data,
+  normalization workspace, statistics, and output as actually simultaneous. It permits one GM read
+  and one write per row. A row too wide for this exact peak requires streaming, not a smaller
+  resident tile that omits part of the row.
+- **Streaming:** only a feasible segment and persistent partials must fit at the peak pass. One
+  online **statistics** sweep can maintain `(m,s)` with the max combinator, sum rescaling by
+  `exp(m_old-m_new)`, and addition of each segment contribution; a separate **output sweep**
+  re-reads segments and writes `exp(x-m)/s`. A multi-pass max/sum structure is the alternative when
+  the precision contract does not permit online rescaling. Every segment tail clamps to `C` and
+  uses the consuming operation's identity.
 
-resident legality (general): in_tile_bytes + working_tile_bytes + out_tile_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity   # only the terms whose buffers are simultaneously live at the peak point
-  2 * row_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity   # scoped special case ONLY: exactly one input row tile and one output row tile live at once, both at one dtype and one physical aligned extent, with no separate working tile; row_bytes = rows_per_block * local_extent * sizeof(dtype) is physical aligned bytes (or restrict the shorthand to one row with no physical width expansion), never logical C * sizeof(dtype)
-  (plus the installed fused-op tile contract, if that mechanism is selected)
-
-streaming legality (any C; peak pass live set):
-  seg_bytes(in_seg, in_dtype) + seg_bytes(work_seg, working_dtype) + seg_bytes(out_seg, out_dtype) + streaming_aux_bytes <= queried_active_profile_UB_capacity
-  # seg_bytes(extent, dtype) uses the actual shared symbolic local segment extent for that buffer's structure, never a per-dtype independent alignment of logical C
-```
-
-- **Structure R (row-resident):** phases `load_row → row_max → subtract/exp → row_sum →
-  divide → store`, all row data UB-resident. One GM read and one GM write per row; no
-  combine phase; blocks own disjoint rows. Legal only under the resident constraint.
-- **Structure S (streaming, multi-pass):** pass 1 streams segments and maintains a
-  running row max `m` — max partials combine with the **max combinator**, identity per
-  the special-value policy. Pass 2 re-streams segments, accumulates `exp(x - m)` into a
-  row sum `s` — sum partials combine with **addition**, identity zero. A normalize pass
-  writes `exp(x - m) / s` with extent-clamped stores. An online single-pass variant
-  maintains `(m, s)` together, rescaling `s` by `exp(m_old - m_new)` whenever the max
-  combinator advances; it is selected only when the brief's precision policy allows the
-  rescaling arithmetic.
-- **Comparison:** R costs one read plus one write and has the simplest boundary model,
-  but is illegal once `C` exceeds the symbolic resident bound. S costs one read per
-  pass plus one write and is legal for any `C` because only a segment must fit; row
-  ownership stays with one block (row-serial), so no cross-block combine is needed
-  unless the row-split alternative is chosen. The combinator rule is structural: max
-  partials never combine by addition, and the sum pass never inherits the max identity.
-- **Selection:** if the resident constraint is satisfiable for the actual `C`, prefer
-  R; otherwise S is required, not an impossible smaller resident tile. `C`,
-  `seg_extent`, and `rows_per_block` remain symbolic here; Implement binds their values
-  later within these constraints. Tail segments clamp to `C`, padding never enters the
-  max or sum, and an empty row follows the brief's empty-domain semantics.
+Choose resident only when its whole-row constraint holds; otherwise choose streaming with a
+feasible segment constraint. `rows_per_block` and `row_tile`/`seg_extent` remain symbolic for
+Implement to bind, and empty rows retain the brief's empty-domain semantics.
 
 ## 5. Cube contraction
 
@@ -277,10 +211,9 @@ of phase labels.
 
 **Structural alternatives:** L0C→UB delivery by manual split (SplitByM/SplitByN) versus
 unsplit whole-tensor delivery to one Vector sub-block; fused FixPipe epilogue versus
-plain split plus separate UB phases — the applied compile restriction in feasibility.md
-forbids fusing ReLU/quantization into split copies on the validated toolchain;
-Vector→Cube re-entry with Join reconstruction; bias on the Cube side (BT) versus the
-Vector side (UB).
+plain split plus separate UB phases under the existing
+[applied FixPipe restriction](feasibility.md#applied-fixpipe-restriction); Vector→Cube
+re-entry with Join reconstruction; bias on the Cube side (BT) versus the Vector side (UB).
 
 **Ownership and residency:** with manual splits, sub-blocks own disjoint shards of the
 same task's output; traversal uses the installed same-task block/sub-block indexing,
@@ -289,10 +222,12 @@ matching Join path. On-chip-only intermediates never silently materialize in GM,
 every residency transition uses an installed-supported path.
 
 **Boundary implications:** split divisibility constraints come from the installed
-distribution contract (feasibility.md); shard tails clamp to true extents; empty
-shards are guarded before any work. The Vector epilogue operates on the fp32
-accumulator values with the brief's output cast and precision policy, and every
-mutable output keeps its guard and restore rules.
+distribution contract (feasibility.md), and shard tails clamp to true extents. Guard
+a whole empty M/N sub-tile before any work. Within a valid tile, suppress invalid
+shard accesses and empty stores: SplitByM may load shared valid bias before its row
+guard, while SplitByN must guard its own bias load as well as its store. The Vector
+epilogue operates on fp32 accumulator values with the brief's cast/precision policy,
+and every mutable output keeps its guard and restore rules.
 
 **Selection rationale:** split when shard ownership, UB budget, and divisibility work;
 unsplit when the simpler whole-tensor delivery is legal and sufficient. Choose fused
@@ -328,30 +263,3 @@ permission gate. Consider the families, record which fragments matched and which
 freely synthesized, and carry that rationale into the existing brief sections. Uncertain
 seam lowering gets an assumption with an early compile probe and a legal fallback, per
 routing.md §4. Infeasibility still requires the feasibility.md proof standard.
-
-## 8. Structural backtracking
-
-**Applicability:** a structural or brief-contract defect, a rejected early probe, or
-Implement evidence that no legal source choice satisfies the brief — for example a
-symbolic capacity proof that the resident rowwise structure cannot fit the actual row
-extent, or a split divisibility that no legal tile family can meet.
-
-**Structural alternatives:** re-run capability query, legal-route enumeration, and the
-structural-pattern comparison against the original request plus the defect evidence;
-switch family or structure (resident → streaming, split → unsplit, fused → separate
-phases, Cube → Vector alternative when restrictions changed); then reissue the complete
-brief in full. A backtrack is an ordinary structural revision, not infeasibility.
-
-**Ownership and residency:** re-derive every dependent section — phase graph,
-dataflow/residency, parallelism, tile family, mutation, boundaries — never patch only
-the route while leaving stale constraints. Preserve stable constraint IDs whose meaning
-is unchanged; a changed meaning gets a new ID with the superseded ID and reason recorded.
-
-**Boundary implications:** re-derive tails, guards, and padding identities for the new
-structure; the semantic boundary contract itself does not change unless the user
-clarified semantics, and zero-extent branches are re-checked against the new graph.
-
-**Selection rationale:** record the superseded revision, the failed decision, and the
-defect evidence in the reissued brief; re-apply this guide rather than skipping pattern
-consideration. The controlling episode owns the backtrack budget; Design never edits
-kernel or test code and never overrides a later verification outcome.

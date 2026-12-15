@@ -123,19 +123,11 @@ standalone phase.
 
 ### Structural pattern comparison
 
-After semantic extraction, capability query, and legal-route enumeration, load
-[patterns.md](patterns.md) and identify which computational pattern families apply to
-the requested semantics. Compare the legal structural alternatives each applicable
-family offers — ownership, residency, boundary behavior, and symbolic parameter
-families — before finalizing the structure in §4. Record the selected family (or free
-synthesis) and its rationale in the existing **Route and phase graph** and
-**Tile constraints and assumptions** brief sections; add no new brief headings.
-Patterns are guidance, not a registry or allowlist: when no family fits, synthesize
-freely from semantics and installed contracts, and a missing or uncovered pattern
-never implies infeasibility. Installed capability gates in
-[feasibility.md](feasibility.md) remain authoritative; this comparison adds no API
-facts. Design never reads Python assets owned by Implement and never chooses
-final tile, unroll, or grid numbers.
+Follow `SKILL.md` step 4 with [patterns.md](patterns.md). Considering every applicable family is
+required; reusing one is conditional on semantics, installed capabilities, and boundaries. Compare
+ownership, residency, boundary behavior, and symbolic parameters before structural synthesis. Free
+synthesis remains ordinary when no family fits. Installed facts stay in
+[feasibility.md](feasibility.md); this comparison adds no API facts or numeric choices.
 
 ## 4. Structural synthesis
 
@@ -464,6 +456,8 @@ or empty-branch behavior. Re-run semantic extraction only for clarified facts, t
 repeat capability query, legal-route enumeration, and structural-pattern comparison
 against the original request plus the defect evidence. The Design role reissues the
 complete human brief in full, including every dependent section and acceptance link.
+For example, a resident rowwise structure whose actual live set cannot fit may switch
+to streaming, followed by complete re-derivation and reissue rather than a local tile patch.
 Preserve constraint IDs whose meanings did not change and identify any replaced IDs
 explicitly. Increment the brief revision. After candidate exposure,
 the changed brief quarantines the old suite: a new independent Verify derives its test against the

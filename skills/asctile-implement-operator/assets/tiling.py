@@ -8,21 +8,16 @@
 
 """Pure-Python initial-tiling helpers (reference asset for Implement to adapt).
 
-This module is **pure standard-library Python**: it imports no AscTile, no Torch,
-and never queries hardware. Every capacity, core count, shape, and itemsize is an
-explicit argument supplied by the caller from the queried active profile. There is
-no silent default-capacity fallback and no broad exception suppression: invalid or
-zero inputs raise ``ValueError`` so a bad schedule is never produced silently.
+This module uses only the standard library: no AscTile, Torch, hardware query, silent
+capacity default, or broad exception suppression. Every capacity, core count, shape,
+and itemsize is an explicit caller argument. Invalid or zero inputs raise
+``ValueError`` so a bad schedule is never produced silently.
 
-These are hand-checkable sizing/scheduling formulas, not an acceptance oracle. The
-256-byte minimum tile and the minimum-iteration group count are labelled **initial
-heuristics**; the queried bank capacity is always the hard bound. The final tile,
-grid, and unroll values belong in the candidate ``operator.py`` and must be checked
-against actual compiler consumption (``Launcher.check_memory_overflow``) on hardware.
-
-Adapted from the upstream ``templates/tiling.py`` scheduling/budget ideas; the
-978-line generator, registry, ``TilingResult`` machinery, ``_DEFAULT_CAPS`` hardware
-fallback, and Torch discovery are deliberately NOT carried over. See NOTICE.
+These hand-checkable formulas are initial-sizing/scheduling heuristics, not an
+acceptance oracle. The queried bank capacity is the hard bound; check final values
+against actual compiler consumption (``Launcher.check_memory_overflow``) for the
+active profile. The 256-byte minimum tile and minimum-iteration group count are
+heuristics, not hardware facts.
 """
 
 from typing import Optional, Tuple
@@ -198,7 +193,7 @@ def tail_of(total: int, slab: int, tile: int, active: int) -> int:
 
 
 def tail_class(tail_elems: int, tile_elems: int, itemsize: int) -> str:
-    """Classify a tail tile's alignment padding (drives the kernel tail path).
+    """Classify alignment padding for an explicitly selected tail analysis.
 
     ``aligned`` (no ragged edge), ``sub_unit`` (real extent < one 32-byte unit),
     ``pad_small`` (pad <= 32 bytes, one masked DMA), ``pad_large`` (pad > 32 bytes).
@@ -218,10 +213,9 @@ def tail_class(tail_elems: int, tile_elems: int, itemsize: int) -> str:
 
 # --------------------------------------------------------------------------- Cube banks
 # L0A, L0B, L0C, and L1 are independent banks with separate capacities; never pool
-# L0A+L0B into one limit. The live-copy multipliers below are initial buffering
-# heuristics (two operand images in flight), NOT exact physical-buffer counts: the
-# caller passes the live copies justified by the actual loop/buffering structure and
-# verifies against compiler-reported consumption.
+# L0A+L0B into one limit. Live-copy counts are initial heuristics, not exact physical
+# buffer counts: justify them from the actual loop/buffering structure and verify
+# against active-profile compiler-reported consumption.
 
 
 def cube_base_k(l0a_bytes: int, l0b_bytes: int, base_m: int, base_n: int,
@@ -255,11 +249,12 @@ def cube_l1_k(l1_bytes: int, reserve: int, base_m: int, base_n: int,
               itemsize: int, base_k: int, live_copies: int = 4) -> int:
     """Largest L1 K slab (whole ``base_k`` slices) staging A and B for the K loop.
 
-    L1 holds the simultaneously live A/B staging tiles: ``live_copies *
-    (base_m + base_n) * k_L1 * itemsize`` bytes (initial heuristic ``live_copies=4``
-    = two operands x two ping-pong images). The result is a whole multiple of
-    ``base_k``; raises ``ValueError`` when a single ``base_k`` slice does not fit
-    the budget — the minimum never exceeds the hard budget.
+    ``live_copies`` multiplies the combined A/B pair footprint
+    ``(base_m + base_n) * k_L1 * itemsize``; it does not multiply each operand again.
+    The default 4 is only an initial heuristic: justify the actual live-copy basis
+    from the loop/buffering structure. No universal replacement multiplier follows.
+    The result is a whole multiple of ``base_k``; raises ``ValueError`` when a single
+    ``base_k`` slice does not fit the budget — the minimum never exceeds the hard budget.
     """
     _require_positive("l1_bytes", l1_bytes)
     if not isinstance(reserve, int) or reserve < 0:

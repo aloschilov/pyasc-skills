@@ -40,118 +40,54 @@ shape, and active profile. The candidate inlines or adapts a body; it never impo
 
 ## Flat elementwise mapping
 
-Use the brief's selected mapping. A complete adaptable body for the contiguous-slab form — one
-contiguous slab per worker, wholly in-extent interior tiles, and exactly one masked tail — is
-[assets/elementwise.py](../assets/elementwise.py). The grid-stride form below is the equally legal
-alternative when the brief's ownership wants per-tile stride instead of per-worker slabs. Whichever
-mapping is selected:
+Use the brief's selected mapping. [assets/elementwise.py](../assets/elementwise.py) is a complete
+contiguous-slab body with wholly in-extent interior tiles and **at most one masked tail**. A
+grid-stride traversal is synthesized when selected; it is an ownership alternative, not a hidden
+kernel fragment to copy.
 
-- Inside `launch`, choose `block_num = min(Launcher.get_core_num(), ceildiv(n, tile))` (or a
-  smaller positive, source-derived choice) and launch the selected kernel with that grid, under
-  whatever name the adapted or synthesized body actually has. A grid-stride body derives its
-  stride from the launched grid (`asctile.block_num()` converted to the installed worker unit
-  as described below), never from the host value as a baked constant; a contiguous-slab body
-  indexes by worker and may not read `asctile.block_num()` at all — see
-  the worker-mapping section below.
-- A runtime-scalar clamp may use builtin `min`; the installed JIT maps builtin `min` to
-  `PlainValue.min` for scalars. Recheck that mapping on the installed package.
-- For `out = a + b`, zero padding is neutral and only valid lanes are stored. A contiguous
-  slab or per-core-row mapping is also valid only when its per-block iteration bounds and
-  `real_shape` exclude every empty/out-of-extent access; derive slab length from the exact
-  same loop count.
-
-The grid-stride form, shown here as a mapping fragment rather than a complete kernel, keeps the
-coverage and tail proof direct:
-
-```python
-tile_count = asctile.ceildiv(n, tile)
-# Derive BOTH start and step in worker units for the installed index model:
-#   shared-parent-block model: worker = block_idx() * sub_block_num() + sub_block_idx()
-#   unit-enumerated model:     worker = block_idx()
-# launched_worker_count is the launched grid converted to the SAME worker unit
-# (for example block_num() * sub_block_num() only if block_num() counts parent blocks;
-#  block_num() only if block_num() counts launched workers).
-start = worker
-step = launched_worker_count
-for t in asctile.range(start, tile_count, step, unroll_factor=uf):
-    offset = t * tile
-    valid = min(tile, n - offset)
-    a = asctile.copy_in(a_gm, [offset], [tile], real_shape=[valid], pad_value=0)
-    b = asctile.copy_in(b_gm, [offset], [tile], real_shape=[valid], pad_value=0)
-    asctile.copy_out(a + b, out_gm, [offset], real_shape=[valid])
-```
+For either mapping, derive a positive launch grid inside `launch`, ordinarily
+`block_num = min(Launcher.get_core_num(), ceildiv(n, tile))` or a smaller source-derived choice.
+Use the selected kernel's actual name. Never bake a queried host core count into kernel indexing.
+Builtin `min` maps to `PlainValue.min` for runtime scalars in the installed JIT; recheck that
+mapping. For `out = a + b`, zero is the neutral pad, but every iteration bound and `real_shape`
+must still exclude empty/out-of-extent access.
 
 ### Sub-block worker mapping, grid-index units, and host coverage
 
-Two installed index models exist and they are not interchangeable. Which one is active is an
-installed fact: re-query the installed package for the selected `cv_ratio` and active profile
-rather than inferring it from a formula. This file states the consequence of each model and
-never claims one universal formula.
+Re-query index/count units for the selected `cv_ratio` and active profile. Two conditional models
+have different dense worker equations; neither mixed-route evidence nor the formula itself selects
+one:
 
-- **Shared-parent-block model.** `asctile.block_idx()` is the index of the parent block and is
-  observed identically by every Vector sub-block of that block, while `asctile.sub_block_idx()`
-  distinguishes the sub-blocks (`0 … sub_block_num() - 1`). Only under this model is the asset
-  expression `asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()` correct:
-  the multiplication needs a **shared parent block index** precisely because `sub_block_idx()`
-  distinguishes units, and it yields one worker id per (block, sub-block) pair.
-- **Unit-enumerated model.** `asctile.block_idx()` is sub-block-sensitive: each Vector unit
-  already observes its own distinct index, so it already enumerates individual units. Such an
-  index must not be multiplied again: multiplying it by `sub_block_num()` and adding
-  `sub_block_idx()` produces unique but **sparse** worker ids, not collisions. Sparse ids
-  violate the dense `[0, launched_workers)` assumption — ids inside the launched range are
-  skipped and larger ids can exceed it — leaving coverage gaps. Under this model the legal
-  dense enumeration is `worker = asctile.block_idx()`.
+- **Shared parent, `S` sub-blocks per parent.** With local sub-block index `sb`, use
+  `worker = block_idx * S + sb`; with the installed intrinsics this is the asset expression
+  `asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()`.
+- **Unit-enumerated (sub-block-sensitive) `block_idx()`.** Each Vector unit already has a distinct index, so use
+  `worker = asctile.block_idx()`. Multiplying and adding the sub-index again creates sparse IDs,
+  not collisions, and leaves coverage gaps.
 
-Under either model the requirement is the same: **dense, unique worker enumeration** over
-exactly the workers the launch provides, plus a **host worker count and host coverage
-derivation in the same unit**. Count `launched blocks * sub_block_num()` workers under the
-shared-parent-block model and the launched units only under the unit-enumerated model. A host
-count derived in one unit and an enumeration computed in the other silently leaves worker
-windows uncovered or addresses ids outside the launched worker range, even though every
-individual store is clamped.
+Let `W` be the launched worker count **in that same unit**: multiply a parent count by `S` only
+for the shared-parent model. Worker IDs must be dense and unique over `[0,W)`, and host launch and
+coverage derivations must use that same `W`.
 
-Slab sizing and grid-stride sizing carry different obligations. The slab bodies derive
-`slab = tile * iters` and index `base = worker * slab`; they may not read
-`asctile.block_num()` at all, so their coverage is a host-side obligation: the launched worker
-count times the per-worker slab must cover the true logical extent (`active * slab >= length`),
-each worker must own one disjoint window, and a worker whose window starts past the true extent
-must neither load nor store. The grid-stride fragment above is the alternative that reads the
-launched worker count as its stride. Derive **both its start and stride in worker units**:
-`start = worker`, `step = launched_worker_count`, with `worker` computed for the installed
-model and `launched_worker_count` converted from the launched grid to the same worker unit.
-Do not use raw `asctile.block_idx()` and `asctile.block_num()` without establishing their
-units: under the shared-parent-block model, `block_idx()` is a shared parent index; if
-`block_num()` also counts parent blocks, feeding both raw as start and step makes the Vector
-sub-blocks of a parent run the same tiles — duplicating work and stores — while undercounting
-workers, so the worker-unit values are
-`start = block_idx() * sub_block_num() + sub_block_idx()` and
-`step = block_num() * sub_block_num()`. Under the unit-enumerated model they are
-`start = block_idx()` and `step = block_num()`, each already in worker units. Never bake a
-queried host core count into either form.
+- **Contiguous slab:** `slab = tile * iters`, `base = worker * slab`. Require `W*slab >= extent`,
+  disjoint worker windows, and an idle-worker guard before any load/store. Host coverage is
+  sufficient; these bodies need not read `asctile.block_num()`.
+- **Grid-stride:** derive `start = worker` and `step = launched_worker_count` from the actual
+  launch in worker units, then enumerate `start + i*step`. Under shared parents these are
+  `block_idx()*sub_block_num()+sub_block_idx()` and `block_num()*sub_block_num()` when
+  `block_num()` counts parents; under unit enumeration they are `block_idx()` and `block_num()`.
+  Prove disjoint complete coverage, avoiding empty tiles and clamping the last tile to its true
+  extent. Never substitute a baked core count.
 
-This is **not** the mixed-route same-task formula in `cube-vector.md`, which divides by
-`sub_block_num()` to collapse the two AIVs of one AIC back to one logical task; do not impose
-that mixed-route formula on a pure Vector route, and do not assume `sub_block_num()` is 1 here
-without checking the installed package.
+This is not the mixed-route logical-task formula in `cube-vector.md`, which divides by
+`sub_block_num()` and requires its own wraparound proof. Unqueried units or an unproven host
+coverage derivation remain open assumptions, not properties inherited from an asset.
 
-An unstated unit or an unproven host coverage derivation is an open assumption to re-query on
-the installed package, never a property inherited from an asset body.
+### Kernel declarations
 
-### Kernel declaration convention (free synthesis)
-
-When no asset covers a mechanism, the candidate is synthesized from the brief and the installed
-contracts, so the declaration convention is stated here instead of in a duplicated kernel body:
-
-- a kernel is a module-level function decorated with `@asctile.jit`, called only from `launch`;
-- GM operands arrive as `asctile.GlobalAddress` pointers and become tensors through
-  `asctile.global_tensor(ptr, shape)` declared at the true logical extents;
-- compile-time values — tile extents, unroll factors, planned trip counts, flags — are
-  `asctile.ConstExpr[int]` parameters, while runtime extents stay plain `int` scalars;
-- the loop form is the installed `asctile.range(...)` with integer `unroll_factor >= 1`, driven
-  by the indexing intrinsics the selected mapping actually uses (`asctile.block_idx()` and,
-  when the mapping needs the launched count, `asctile.block_num()` in their installed units)
-  rather than a baked host core count. Recheck the
-  installed `range` signature and the builtin-`min` scalar mapping before relying on them.
+Free synthesis follows the canonical [kernel declaration convention](../SKILL.md#kernel-declaration-convention).
+The observed Vector loop spelling is `asctile.range(...)`; recheck its installed signature and the
+builtin-`min` scalar mapping before relying on them.
 
 ## Exact tiling, grid, loops, and options
 
@@ -189,11 +125,12 @@ contracts, so the declaration convention is stated here instead of in a duplicat
   values do not by themselves create distinct JIT specializations; do not build smoke or
   Verify validity around a guessed cache-entry count.
 - Pure initial-sizing and scheduling helpers — `align_up`/`align_down`, `ceildiv`,
-  `elems_per_align_unit`, `positive_grid`, `ub_tile_elems`, `contiguous_schedule`, `tail_of`, and
-  `tail_class` — are in [assets/tiling.py](../assets/tiling.py). They take explicit capacities,
-  core counts, shapes, and itemsizes, never query hardware, and are initial-sizing helpers rather
-  than an acceptance oracle; `Launcher.check_memory_overflow` on the real compilation remains
-  authoritative.
+  `elems_per_align_unit`, `positive_grid`, `ub_tile_elems`, and `contiguous_schedule` — are in
+  [assets/tiling.py](../assets/tiling.py). They take explicit capacities, core counts, shapes, and
+  itemsizes, never query hardware, and are not an acceptance oracle;
+  `Launcher.check_memory_overflow` on the real compilation remains authoritative. `tail_of` and
+  `tail_class` remain available for an explicitly selected tail-classification need, not default
+  reading.
 
 ## Reduction, normalization, shape, and mutation correctness
 
@@ -299,56 +236,23 @@ the asset's residency formulas must be checked against the queried active profil
 
 ### Physical store-line ownership (profile-dependent)
 
-Logically disjoint writes are not the same as physical store-line ownership. Upstream observed
-on a real NPU that a `copy_out` moves whole 32-byte lines, so clamped stores sharing one line
-can corrupt each other: with size-one fp32 result stores only one value per 32-byte line
-survived, a masked tail store from a 32-byte-aligned address still wrote the whole final line,
-successive stores from the same block into a line already written clobbered earlier lanes, and
-a 148-byte store physically moved 160 bytes. Whether that behavior holds here is
-**profile-dependent**: the recorded diagnostic runs in this repository are Simulator
-`Backend.Model` runs, and they do not generalize to NPU hardware or to any other profile.
-Re-derive ownership for the active profile instead of assuming either answer.
+Logical disjointness does not establish physical store-line safety. Recorded whole-line
+diagnostics are profile-dependent, not a universal 32-byte overwrite rule. For independently
+written stores, derive the active-profile geometry from itemsize, actual GM base address, row
+pitch, element offset/strides, potential line sharing, and each writer's store order. Prefer
+whole-line ownership where feasible, including sufficiently wide single-owner reduction strips.
 
-Before adapting a body whose stores are written independently, derive the physical store
-geometry rather than assuming it:
+Exclusive ownership or only one writer is not enough. Establish active-profile evidence for both:
 
-- the output dtype and itemsize, so one line is `32 / itemsize` elements;
-- the actual GM byte offset of every store — tensor base address, row pitch, and each store's
-  element offset — and the strides that connect them, so the line index of each store is known;
-- which workers can reach the same line, and the order in which one writer's individual stores
-  reach their lines.
+- **Preservation across successive stores:** every earlier logical lane survives every later store
+  to its physical line, whether the stores have the same writer or different writers.
+- **Physical boundary/guard safety:** physical movement stays inside the true supplied extent and
+  its guards through the final partial line, including size-one and shared-line-boundary stores.
 
-Prefer **whole-line ownership** where feasible: for independently written reduction result
-vectors, size the owning window so one worker writes whole 32-byte lines it alone owns (for
-example a `[tile_rows]` result vector whose store width is a multiple of the 32-byte unit),
-rather than letting several workers write separate lanes of one line.
-
-Exclusive ownership or absence of a second writer is **not sufficient evidence**. Require
-active-profile evidence — from a probe, or from a proof valid for the active profile — for
-**both** obligations below, including same-writer ordering and supplied-output guard
-integrity:
-
-- **Preservation across individual stores.** Every logical lane written by an earlier store
-  retains its required value after each later store that touches the physical line, including
-  successive stores by the same writer/block (same-writer ordering) and any shared-line
-  boundary between writers. Exclusive ownership alone proves neither preservation nor the
-  boundary safety below.
-- **Physical boundary safety.** Physical line movement neither writes outside the supplied
-  output's true extent/guarded supplied storage nor corrupts adjacent lines or guards; this
-  includes a store boundary that falls inside a line shared with another writer (shared-line
-  boundary), size-one stores such as a one-element result store or `tile_rows == 1`, and the
-  final partial line at the end of the true extent, which a clamped tail store may still move
-  in full (for example the observed 148-byte store physically moving 160 bytes). Absence of a
-  second writer reaching the line does not prove this boundary safety.
-
-When whole-line ownership is not reachable inside the supplied true-extent output, use another
-legal ownership strategy — single-owner strips, a store schedule that keeps exactly one writer
-per line, or a structure that widens the owning window — instead of padding the output, and
-still establish both obligations above for the chosen strategy. Never allocate, pad, or replace
-the Verify-supplied output storage to align lines, and never return a sliced copy of a
-candidate-owned padded allocation: the candidate fills the identical supplied tensor. Preserve
-Verify's device-observability requirements for the exact supplied storage and its guards;
-host-only guards or host-only copies are not device-boundary evidence.
+If whole-line ownership is impossible, use a legal single-owner/store schedule or wider owning
+window and prove both obligations. Never allocate, pad, replace, or slice candidate-owned storage:
+the candidate fills the identical supplied tensor. Verify's device-observability requirements apply
+to that exact supplied storage and its guards; host-only copies or guards are not device evidence.
 
 Hoist invariant loads when the brief's dataflow permits. Keep immutable tile values, all auxiliary
 outputs, index tensors, mutable state, and live temporaries inside the queried active-profile UB

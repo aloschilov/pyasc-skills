@@ -192,7 +192,9 @@ For a structural or brief-contract defect, Design **reissues the complete brief 
 full**. Re-run capability query, route enumeration, and structural-pattern comparison
 against the original request, user answers, and defect evidence; revise the failed
 decision and re-derive every dependent section. Never patch only the route or one
-residency rule while leaving a stale phase graph or constraints.
+residency rule while leaving a stale phase graph or constraints. For example, when a
+whole-row resident live set cannot fit, compare and switch to a streaming structure,
+then reissue the complete graph and constraints rather than shrinking the semantic row.
 
 Keep stable constraint IDs unchanged when their meaning is unchanged. If a constraint's
 meaning changes, give the constraint a new ID and record the superseded ID and reason.

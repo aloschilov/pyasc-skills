@@ -8,72 +8,42 @@
 
 """Reduction and broadcast reference kernels (AIV role) for Implement to adapt.
 
-Reference asset, NOT a runtime package: no ``launch``, no GM output allocation, no
-sibling import. The candidate inlines/adapts these bodies and owns the launch
-boundary and Verify-supplied outputs. See ``references/vector.md`` for installed
-reduction dtype/identity/combine rules; revalidate the actual dtype/shape/profile.
+Reference asset, not a runtime package: no ``launch``, GM output allocation, or
+sibling import. Select the relevant complete body and adapt it into self-contained
+``operator.py``. ``references/vector.md`` owns installed dtype/identity/combine rules.
 
-Combinator and identity rule (the heart of a correct streaming reduction):
-  * SUM  — identity ``0``, partials combine by **addition** (``acc + partial``),
-    pad lanes filled with ``0``.
-  * MAX  — identity ``-inf`` for the floating-point contracts these bodies implement,
-    partials combine by **``asctile.maximum``**, pad lanes filled
-    with the identity. Max partials NEVER combine by addition: adding maxima is wrong
-    for any multi-tile row and catastrophically wrong for negative inputs.
-  * MIN  — identity ``+inf`` for the same floating-point contracts, combine by
-    ``asctile.minimum``; PRODUCT — identity ``1``, combine by multiplication. Adapt
-    the sum/max bodies below by swapping the combinator AND the identity together,
-    inside a floating-point contract.
+Combinators and identities are inseparable: SUM uses identity 0 and addition; MAX uses
+``-inf`` and ``asctile.maximum``; MIN uses ``+inf`` and ``asctile.minimum``; PRODUCT
+uses 1 and multiplication. Never add max partials. SUM inputs convert to fp32 BEFORE
+``reduce_sum`` so accumulation itself is fp32. MAX partials remain exact in input
+dtype and convert to the fp32 accumulator for combination. Results cast to the
+declared output dtype, and padded lanes carry the consuming reduction's identity.
 
-SUM inputs are promoted to fp32 BEFORE ``reduce_sum`` (``blk.to(asctile.float32)``)
-so the actual accumulation — not just the accumulator variable — is fp32; the axis
-``reduce_sum`` path accepts int32/int64/fp32 (vector.md), so fp16/bf16 inputs must be
-promoted before reducing. Results cast to the output dtype on store. MAX partials are
-exact in the input dtype and combine into an fp32 accumulator.
-Padded lanes carry the consuming reduction's identity so they are arithmetically
-inert; the clamped ``real_shape`` store excludes any pad column from the output.
+Floating-point scope: these are not integer kernels. An integer adaptation jointly
+redesigns accumulator dtype, every partial conversion, identity, combinator,
+overflow/wrap contract, and final cast. Replacing only ``-inf`` is insufficient:
+fp32 cannot represent int32 16777217 exactly, and unconditional fp32 promotion also
+changes integer overflow behavior.
 
-Floating-point scope of the executable bodies. Every body below is written for a compatible
-floating-point contract, and no integer kernel is provided here. An integer adaptation is a
-joint redesign, not an identity substitution: replacing ``-inf`` with an integer minimum alone
-is insufficient, because these bodies still convert partials to fp32 — an int32 value such as
-16777217 is not representable in fp32 and loses precision through that conversion — and the
-unconditional fp32 promotion in the sum bodies changes integer overflow behavior. An integer
-adaptation must therefore reconsider together the accumulator dtype, every partial
-conversion, the identity, the combinator, the overflow/wrap contract, and the final cast to
-the output dtype.
+GM descriptors use true extents; only ragged tails use ``real_shape`` and identity
+pads. A zero extent is the host empty-domain/no-op branch before positive-grid
+derivation. Axis-0 bodies use single-owner column strips with serial row traversal;
+an atomic row-slab alternative requires identity-initialized supplied output and an
+explicit ordering/determinism contract.
 
-Boundary rules: GM descriptors use the TRUE logical extents (``[num_rows, num_cols]``),
-never a padded allocation. Interior tiles are wholly in-bounds; only the ragged row
-tail and the ragged column tail are masked with ``real_shape`` and the identity pad.
-A zero extent is the host zero-launch / empty-domain branch, handled before any
-positive grid (an empty reduction domain keeps its mathematical identity, distinct
-from a no-op).
+Physical stores: independently written reduction result vectors require active-profile
+evidence for preservation across successive stores, including the same writer, and
+physical boundary/guard safety through the final partial line. Prefer whole-line
+ownership; never pad or replace the exact supplied output storage. Logical clamps or
+exclusive ownership alone prove neither obligation (see ``references/vector.md``).
 
-Axis-0 ownership: the ``reduce_*_axis0`` kernels use SINGLE-OWNER column strips — each
-output column is owned by exactly one worker, rows stream serially inside the strip,
-and stores are plain clamped writes (deterministic, no atomics). The alternative
-row-slab + ``atomic_add``/``atomic_max`` schedule (output pre-filled with the identity)
-is legal when the determinism contract allows it and C is 32-byte aligned; it is
-described here as guidance, not executed, because atomics need an explicit
-ordering/determinism decision and a pre-filled supplied output.
-
-Worker index (installed assumption — re-query the installed package for the selected
-``cv_ratio`` and active profile; no formula here is universal). Every slab body below indexes
-``worker = asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()``, which
-is valid only under the shared-parent-block model: ``block_idx()`` must be the index of the
-parent block shared by that block's Vector sub-blocks, and ``sub_block_idx()`` distinguishes
-those units — the multiplication needs a shared parent block index precisely because
-``sub_block_idx()`` distinguishes units. When the installed ``block_idx()`` is instead
-unit-enumerated (each Vector unit already observes its own distinct index), it must not be
-multiplied again: distinct unit indices multiplied by ``sub_block_num()`` and added to their
-sub-index produce unique but sparse worker ids, not collisions. Sparse ids violate the dense
-``[0, launched_workers)`` assumption — ids inside the launched range are skipped and larger
-ids can exceed it — leaving coverage gaps. Under that model the legal dense enumeration is
-``worker = asctile.block_idx()``. Either way the enumeration must be dense and unique over
-exactly the launched workers, and the host worker count and host coverage derivation must be
-in the same unit. These slab bodies never read ``asctile.block_num()``;
-coverage is a host-side obligation.
+Worker assumption: slab bodies use the shared-parent-block expression
+``block_idx() * sub_block_num() + sub_block_idx()``. Under unit-enumerated
+``block_idx()``, use ``worker = block_idx()``. Re-query installed index/count units,
+require dense unique ``[0,W)`` IDs and disjoint windows, and derive host coverage in
+the same unit. These slab bodies do not read ``block_num()``; idle output windows
+require guards, and ``broadcast_scalar`` has the stricter no-idle-workers precondition
+in its function note.
 """
 
 from asc.experimental import asctile
@@ -94,15 +64,6 @@ def reduce_sum_last(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddress
     (``num_cols`` below one 32-byte unit) still reduce correctly here because the
     aligned ``tile_cols`` pad columns carry 0; a contiguous 1-D load + ``reshape`` is
     a legal byte-saving alternative for sub-unit rows (see vector.md).
-
-    Scope: this is a floating-point-contract body. An integer adaptation must redesign
-    accumulator dtype, partial conversions, identity, combinator, overflow and final cast
-    together (see the module scope note); no integer kernel is provided here.
-
-    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
-    under the shared-parent-block model of this module's worker-index note; under a
-    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
-    worker count.
     """
     in_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     out_gm = asctile.global_tensor(out_ptr, [num_rows])
@@ -157,17 +118,6 @@ def reduce_max_last(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddress
 
     ``cols_fit=1``: single load. ``cols_fit=0``: stream column tiles and combine
     partial maxima with ``asctile.maximum`` from identity ``-inf``.
-
-    Scope: this is a floating-point-contract body. Replacing ``-inf`` with an integer
-    minimum alone is not sufficient, because this body still converts partials to fp32 —
-    an int32 value such as 16777217 is not representable in fp32. An integer adaptation must
-    redesign accumulator dtype, partial conversions, identity, combinator, overflow and
-    final cast together (see the module scope note); no integer kernel is provided here.
-
-    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
-    under the shared-parent-block model of this module's worker-index note; under a
-    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
-    worker count.
     """
     in_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     out_gm = asctile.global_tensor(out_ptr, [num_rows])
@@ -223,15 +173,6 @@ def reduce_sum_axis0(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddres
     fp32 BEFORE every ``reduce_sum`` so the accumulation itself is fp32; the result
     casts to the output dtype on store. One owner per output column => plain clamped
     stores, deterministic, no atomics or pre-filled output.
-
-    Scope: this is a floating-point-contract body. An integer adaptation must redesign
-    accumulator dtype, partial conversions, identity, combinator, overflow and final cast
-    together (see the module scope note); no integer kernel is provided here.
-
-    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
-    under the shared-parent-block model of this module's worker-index note; under a
-    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
-    worker count.
     """
     in_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     out_gm = asctile.global_tensor(out_ptr, [num_cols])
@@ -271,17 +212,6 @@ def reduce_max_axis0(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddres
 
     Identical ownership to ``reduce_sum_axis0`` but partial column maxima combine with
     ``asctile.maximum`` from identity ``-inf``.
-
-    Scope: this is a floating-point-contract body. Replacing ``-inf`` with an integer
-    minimum alone is not sufficient, because this body still converts partials to fp32 —
-    an int32 value such as 16777217 is not representable in fp32. An integer adaptation must
-    redesign accumulator dtype, partial conversions, identity, combinator, overflow and
-    final cast together (see the module scope note); no integer kernel is provided here.
-
-    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
-    under the shared-parent-block model of this module's worker-index note; under a
-    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
-    worker count.
     """
     in_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     out_gm = asctile.global_tensor(out_ptr, [num_cols])
@@ -331,11 +261,6 @@ def broadcast_vector(src_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddr
 
     The source is read within its exact extent (no read pad); the store tail is
     clamped with ``real_shape``. The tile inner dimension stays 32-byte aligned.
-
-    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
-    under the shared-parent-block model of this module's worker-index note; under a
-    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
-    worker count.
     """
     src_gm = asctile.global_tensor(src_ptr, [vec_len])
     out_gm = asctile.global_tensor(out_ptr, [out_rows, out_cols])
@@ -348,8 +273,7 @@ def broadcast_vector(src_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddr
             r_off = base + i * tile_rows
             real_rows = min(tile_rows, end - r_off)
             if real_rows > 0:  # guard: no tile starts past the clamped end
-                # broadcast_to takes a single list shape — the locally applied form
-                # (references/cube-vector.md: bias_ub...broadcast_to([half_m, base_n])).
+                # broadcast_to takes a single list shape.
                 if axis == 1:
                     v = asctile.copy_in(src_gm, [r_off], [tile_rows], real_shape=[real_rows])
                     blk = v.reshape([tile_rows, 1]).broadcast_to([tile_rows, tile_cols])
@@ -366,27 +290,22 @@ def broadcast_scalar(src_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddr
                      iters: asctile.ConstExpr[int], uf: asctile.ConstExpr[int]):
     """Fill ``[out_len]`` with the scalar at ``src_ptr[0]`` (full tiles + masked tail).
 
+    This unchanged example requires **no idle workers**: with ``W`` launched workers,
+    ``(W-1)*slab < out_len <= W*slab``, so every worker reaches the guarded output
+    window. An adaptation allowing idle workers must move the source read inside the
+    ``base < end`` guard before ``copy_in(src_gm, [0])``.
+
     The tail store is clamped with ``real_shape=[tail]`` so only true elements are
     written; the supplied output keeps its true logical extent (no host padding).
-
-    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
-    under the shared-parent-block model of this module's worker-index note; under a
-    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
-    worker count.
     """
     src_gm = asctile.global_tensor(src_ptr, [1])
     out_gm = asctile.global_tensor(out_ptr, [out_len])
     scalar = asctile.copy_in(src_gm, [0])
-    # NOTE: ``asctile.full([tile], scalar)`` with the runtime scalar ``scalar`` that a
-    # shape-less ``asctile.copy_in`` returns (installed ``PlainValue``, not a
-    # ``LocalTensor``; installed ``full`` types ``value`` as ``RuntimeNumeric``) is
-    # upstream-applied but NOT locally documented/executable in this repo's references.
-    # One validated-environment run (Backend.Model / Ascend950PR_9599 / c310) compiled
-    # and ran this exact form in a disposable diagnostic probe; that is not an NPU
-    # claim, not a portability claim, and not a full-suite claim. Still compile-probe it
-    # and revalidate on the active profile before adapting; if the probe rejects it,
-    # re-query the installed fill/broadcast API for a documented substitute rather than
-    # guessing one.
+    # Scalar-form caveat: shape-less copy_in returns an installed PlainValue accepted
+    # by full's RuntimeNumeric value parameter, but that form is not documented by a
+    # local executable reference. A recorded Backend.Model/Ascend950PR_9599/c310 probe
+    # compiled and ran it; this is not NPU, portability, or full-suite evidence.
+    # Compile-probe and revalidate on the active profile; re-query fill/broadcast if rejected.
     slab = tile * iters
     base = (asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()) * slab
     end = min(base + slab, out_len)
