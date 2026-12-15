@@ -26,8 +26,22 @@ Structure (contiguous slab + full-tile loop + single masked tail):
 Named tunable inputs (each one source definition; dependent quantities are
 expressions): ``tile`` (working extent), ``iters`` (planned outer trip count, a
 multiple of ``uf``), ``uf`` (unroll factor). ``slab`` is derived as ``tile * iters``.
-The host derives a positive grid from the true extent and the queried core count and
-passes the launched ``asctile.block_num()`` into indexing — never a baked core count.
+The host derives a positive grid from the true extent and the queried core count; this
+slab body indexes by worker and never reads ``asctile.block_num()``, so coverage is a
+host-side obligation (``active workers * slab >= length``) — never a baked core count.
+
+Worker index (installed assumption — re-query the installed package for the selected
+``cv_ratio`` and active profile; no formula here is universal). ``worker =
+asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()`` is valid only
+under the shared-parent-block model, where ``block_idx()`` is the index of the parent block
+shared by that block's Vector sub-blocks and ``sub_block_idx()`` distinguishes those units:
+the multiplication needs a shared parent block index precisely because ``sub_block_idx()``
+distinguishes units. When the installed ``block_idx()`` is instead unit-enumerated (each
+Vector unit already observes its own distinct index), it must not be multiplied again — ids
+would be skipped and two units would collide on one id — and the legal enumeration is
+``worker = asctile.block_idx()``. Either way the enumeration must be dense and unique over
+exactly the launched workers, and the host worker count and host coverage derivation must be
+in the same unit.
 
 Explicit assumptions: contiguous 1-D storage of ``length`` elements; ``length > 0``
 (a zero extent is the host zero-launch no-op branch, handled before any positive
@@ -50,6 +64,11 @@ def elementwise_flat(a_ptr: asctile.GlobalAddress, b_ptr: asctile.GlobalAddress,
 
     Extra inputs/outputs are symmetric ``copy_in``/``copy_out`` slots. The expression
     ``a + b`` is the elementwise adaptation point; the loop/tail structure is invariant.
+
+    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
+    under the shared-parent-block model of this module's worker-index note; under a
+    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
+    worker count.
     """
     a_gm = asctile.global_tensor(a_ptr, [length])
     b_gm = asctile.global_tensor(b_ptr, [length])

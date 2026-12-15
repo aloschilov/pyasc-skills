@@ -53,10 +53,20 @@ Assumptions and restrictions (bind them at the call site; the bodies do not re-c
     at the same time``. The split transfer here is therefore PLAIN, and add, ReLU and the
     output cast are separate UB operations. This is compile-only evidence, not a
     runtime-correctness or profile-portability claim.
-  * ``m``, ``n``, ``k`` > 0 (a zero extent is the host zero-launch branch); the grid is a
+  * these bodies assume positive dimensions ``m``, ``n``, ``k`` > 0; the grid is a
     positive ``block_num <= min(Launcher.get_core_num(), tiles_num)`` and indexing uses
     ``asctile.block_num()``/``asctile.block_idx()``. Loop form follows the applied Cube
     references (``range(..., unroll_factor=...)``); keep one form per kernel.
+
+Empty extents are not one case. ``m == 0`` or ``n == 0`` is an EMPTY OUTPUT: the declared
+``[m, n]`` output has no elements, so the host returns the supplied empty storage with no
+launch, before deriving a positive grid. ``m > 0`` and ``n > 0`` with ``k == 0`` is NOT an
+empty output: the ``[m, n]`` result is nonempty and every element must still be written —
+GEMM+bias+ReLU over an empty contraction domain writes ``relu(bias)`` for every row of the
+output. These bodies do not implement that case; they assume positive dimensions, and a
+brief that permits ``k == 0`` must define the identity/epilogue implementation (bias
+broadcast plus ReLU stored across the true ``[m, n]`` extent) that the candidate writes
+before any launch.
 
 Grid-index units (REQUIRED assumption — the formula alone does not imply it). The same-task
 mapping above is correct only when ``asctile.block_idx()`` is SUB-BLOCK-SENSITIVE at

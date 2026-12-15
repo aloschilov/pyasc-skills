@@ -48,8 +48,10 @@ mapping is selected:
 
 - Inside `launch`, choose `block_num = min(Launcher.get_core_num(), ceildiv(n, tile))` (or a
   smaller positive, source-derived choice) and launch the selected kernel with that grid, under
-  whatever name the adapted or synthesized body actually has. The kernel must use the launched
-  `asctile.block_num()`, not the host value as a baked constant.
+  whatever name the adapted or synthesized body actually has. A grid-stride body takes its
+  stride from the launched `asctile.block_num()`, never from the host value as a baked constant;
+  a contiguous-slab body indexes by worker and may not read `asctile.block_num()` at all — see
+  the worker-mapping section below.
 - A runtime-scalar clamp may use builtin `min`; the installed JIT maps builtin `min` to
   `PlainValue.min` for scalars. Recheck that mapping on the installed package.
 - For `out = a + b`, zero padding is neutral and only valid lanes are stored. A contiguous
@@ -73,23 +75,48 @@ for t in asctile.range(asctile.block_idx(), tile_count, asctile.block_num(),
 
 ### Sub-block worker mapping, grid-index units, and host coverage
 
-The Vector slab assets index a worker as
-`asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()`. That expression is legal
-only when its index and grid units agree: `asctile.block_idx()` must be **sub-block-sensitive** (each
-Vector sub-block observes its own index) and the launched grid must be counted in the same unit the
-host coverage derivation assumes. This is an installed assumption: re-query the installed package for
-the selected `cv_ratio` and active profile rather than inferring it from the formula. It is also
-**not** the mixed-route same-task formula in `cube-vector.md`, which divides by `sub_block_num()` to
-collapse the two AIVs of one AIC back to one logical task; do not impose that mixed-route formula on a
-pure Vector route, and do not assume `sub_block_num()` is 1 here without checking the installed
-package.
+Two installed index models exist and they are not interchangeable. Which one is active is an
+installed fact: re-query the installed package for the selected `cv_ratio` and active profile
+rather than inferring it from a formula. This file states the consequence of each model and
+never claims one universal formula.
 
-The assets do not state those units or their host coverage derivation, so derive it before adapting
-any slab body: the launched worker count times the per-worker slab must cover the true logical
-extent (`active * slab >= length`), each worker must own one disjoint window, and a worker whose
-window starts past the true extent must neither load nor store. An unstated unit or an unproven
-coverage derivation is an open assumption to re-query on the installed package, never a property
-inherited from the asset body.
+- **Shared-parent-block model.** `asctile.block_idx()` is the index of the parent block and is
+  observed identically by every Vector sub-block of that block, while `asctile.sub_block_idx()`
+  distinguishes the sub-blocks (`0 … sub_block_num() - 1`). Only under this model is the asset
+  expression `asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()` correct:
+  the multiplication needs a **shared parent block index** precisely because `sub_block_idx()`
+  distinguishes units, and it yields one worker id per (block, sub-block) pair.
+- **Unit-enumerated model.** `asctile.block_idx()` is sub-block-sensitive: each Vector unit
+  already observes its own distinct index, so it already enumerates individual units. Such an
+  index must not be multiplied again — multiplying it by `sub_block_num()` skips worker ids and
+  makes two units collide on one id. Under this model the legal enumeration is
+  `worker = asctile.block_idx()`.
+
+Under either model the requirement is the same: **dense, unique worker enumeration** over
+exactly the workers the launch provides, plus a **host worker count and host coverage
+derivation in the same unit**. Count `launched blocks * sub_block_num()` workers under the
+shared-parent-block model and the launched units only under the unit-enumerated model. A host
+count derived in one unit and an enumeration computed in the other silently leaves windows
+unwritten or written twice, even though every individual store is clamped.
+
+Slab sizing and grid-stride sizing carry different obligations. The slab bodies derive
+`slab = tile * iters` and index `base = worker * slab`; they may not read
+`asctile.block_num()` at all, so their coverage is a host-side obligation: the launched worker
+count times the per-worker slab must cover the true logical extent (`active * slab >= length`),
+each worker must own one disjoint window, and a worker whose window starts past the true extent
+must neither load nor store. The grid-stride fragment above is the alternative that does read
+`asctile.block_num()` as its stride; when that form is selected, its start and its stride must
+stay in one unit too (`block_num() * sub_block_num()` under the shared-parent-block model,
+`block_num()` under the unit-enumerated model). Never bake a queried host core count into
+either form.
+
+This is **not** the mixed-route same-task formula in `cube-vector.md`, which divides by
+`sub_block_num()` to collapse the two AIVs of one AIC back to one logical task; do not impose
+that mixed-route formula on a pure Vector route, and do not assume `sub_block_num()` is 1 here
+without checking the installed package.
+
+An unstated unit or an unproven host coverage derivation is an open assumption to re-query on
+the installed package, never a property inherited from an asset body.
 
 ### Kernel declaration convention (free synthesis)
 
@@ -180,7 +207,10 @@ dtype/shape/architecture combination.
 - Complete adaptable bodies for last-axis and axis-0 sum/max, including the streaming combine with
   the operation's real combinator, single-owner axis-0 strips, and vector/scalar broadcast, are in
   [assets/reduction_broadcast.py](../assets/reduction_broadcast.py). The dtype, identity, and
-  combine rules above remain authoritative for every adaptation.
+  combine rules above remain authoritative for every adaptation. Those bodies implement
+  floating-point contracts only: an integer adaptation is a joint redesign of accumulator dtype,
+  every partial conversion, the identity, the combinator, the overflow contract, and the final
+  cast — not an identity substitution.
 
 ### Multi-output normalization
 
@@ -245,6 +275,45 @@ the asset's residency formulas must be checked against the queried active profil
 - Make explicit in source and the session handoff whether repeated launches and multi-tile/atomic/reduction execution require bitwise
   determinism or only task-approved comparison. Do not infer deterministic scheduling from a
   sequential interpreter, a correct sample, or an installed API signature.
+
+### Physical store-line ownership (profile-dependent)
+
+Logically disjoint writes are not the same as physical store-line ownership. Upstream observed
+on a real NPU that a `copy_out` moves whole 32-byte lines, so two writers whose clamped stores
+share one line corrupt each other: with size-one fp32 result stores only one value per 32-byte
+line survived, and a masked tail store from a 32-byte-aligned address still wrote the whole
+final line. Whether that behavior holds here is **profile-dependent**: the recorded diagnostic
+runs in this repository are Simulator `Backend.Model` runs, and they do not generalize to NPU
+hardware or to any other profile. Re-derive ownership for the active profile instead of
+assuming either answer.
+
+Before adapting a body whose stores are written independently, derive the physical store
+geometry rather than assuming it:
+
+- the output dtype and itemsize, so one line is `32 / itemsize` elements;
+- the actual GM byte offset of every store — tensor base address, row pitch, and each store's
+  element offset — and the strides that connect them, so the line index of each store is known;
+- which workers can reach the same line.
+
+Prefer **whole-line ownership** where feasible: for independently written reduction result
+vectors, size the owning window so one worker writes whole 32-byte lines it alone owns (for
+example a `[tile_rows]` result vector whose store width is a multiple of the 32-byte unit),
+rather than letting several workers write separate lanes of one line.
+
+Require evidence — an active-profile probe, or an ownership proof that no second writer can
+reach the line — for each of these cases:
+
+- a store boundary that falls inside a line shared with another writer (shared-line boundary);
+- size-one stores, such as a one-element result store or `tile_rows == 1`;
+- the final partial line at the end of the true extent, which a clamped tail store may still
+  move in full.
+
+When whole-line ownership is not reachable inside the supplied true-extent output, use another
+legal ownership strategy — single-owner strips, a store schedule that keeps exactly one writer
+per line, or a structure that widens the owning window — instead of padding the output. Never
+allocate, pad, or replace the Verify-supplied output storage to align lines, and never return a
+sliced copy of a candidate-owned padded allocation: the candidate fills the identical supplied
+tensor.
 
 Hoist invariant loads when the brief's dataflow permits. Keep immutable tile values, all auxiliary
 outputs, index tensors, mutable state, and live temporaries inside the queried active-profile UB

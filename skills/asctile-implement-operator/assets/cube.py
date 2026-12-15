@@ -48,14 +48,23 @@ applied Ascend950PR_9599/C310 example):
 to budget these banks independently; multiply only by the live copies the actual
 loop/buffering structure justifies.
 
-Explicit assumptions: ``m``, ``n``, ``k`` > 0 (a zero extent is the host zero-launch
-branch, handled before any positive grid); ``m_L1 % base_m == 0``, ``n_L1 % base_n == 0``
+Explicit assumptions: these bodies assume positive dimensions ``m``, ``n``, ``k`` > 0;
+``m_L1 % base_m == 0``, ``n_L1 % base_n == 0``
 and ``k_L1 % base_k == 0`` for this regular structure; the grid is a positive
 ``block_num <= min(Launcher.get_core_num(), tiles_num)`` and indexing uses
 ``asctile.block_num()``/``asctile.block_idx()`` — never a baked core count. The loop
 form follows the applied Cube references (``range(..., unroll_factor=...)``); the
 Vector reference writes the same construct as ``asctile.range(...)`` — keep one form per
 kernel and re-check it on the installed package.
+
+Empty extents are not one case. ``m == 0`` or ``n == 0`` is an EMPTY OUTPUT: the declared
+``[m, n]`` output has no elements, so the host returns the supplied empty storage with no
+launch, before deriving a positive grid. ``m > 0`` and ``n > 0`` with ``k == 0`` is NOT an
+empty output: the ``[m, n]`` result is nonempty and every element must still be written —
+plain GEMM over an empty contraction domain writes zeros to every element. These bodies do
+not implement that case; they assume positive dimensions, and a brief that permits ``k == 0``
+must define the identity/epilogue implementation (a zero-initialized accumulator stored
+across the true ``[m, n]`` extent) that the candidate writes before any launch.
 
 Evidence boundary: the static-padded local-tile tail family above is the currently
 validated local structure (applied simulator evidence for M=72, N=80, K=56 in

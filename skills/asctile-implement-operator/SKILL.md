@@ -97,8 +97,10 @@ phase mechanisms it actually declares. Selection is mechanism-keyed and never by
   divisibility, capacity, tail handling, and residency limits where the mechanism needs them — and
   those are not re-checked in the body. Not every asset states every one of them: in particular the
   Vector slab bodies index a worker as
-  `asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()` without stating the
-  index/grid unit that expression assumes or the host coverage derivation that must match it.
+  `asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()`, which is valid only
+  under the shared-parent-block model documented in `vector.md` and the asset module notes; the
+  installed index unit and the host coverage derivation that must match it still have to be
+  re-queried for the selected `cv_ratio` and active profile.
   Treat every unstated assumption as open: re-query the installed package and the route reference,
   revalidate the stated ones against the brief and the queried active profile, and never copy a body
   unchanged. An unmet or unverified assumption is a reason to adapt or synthesize, never a reason to

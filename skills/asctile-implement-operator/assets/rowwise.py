@@ -70,6 +70,20 @@ Assumptions: finite inputs (an all-``-inf`` row is an empty-domain/special-value
 owned by the brief, not handled here); ``num_rows > 0`` and ``num_cols > 0`` (zero
 extents are the host zero-launch branch); rows independent; row stats kept as
 ``[tile_rows, 1]`` so they broadcast unambiguously over ``[tile_rows, tile_cols]``.
+
+Worker index (installed assumption — re-query the installed package for the selected
+``cv_ratio`` and active profile; no formula here is universal). Every body below indexes
+``worker = asctile.block_idx() * asctile.sub_block_num() + asctile.sub_block_idx()``, which
+is valid only under the shared-parent-block model: ``block_idx()`` must be the index of the
+parent block shared by that block's Vector sub-blocks, and ``sub_block_idx()`` distinguishes
+those units — the multiplication needs a shared parent block index precisely because
+``sub_block_idx()`` distinguishes units. When the installed ``block_idx()`` is instead
+unit-enumerated (each Vector unit already observes its own distinct index), it must not be
+multiplied again — ids would be skipped and two units would collide on one id — and the legal
+enumeration is ``worker = asctile.block_idx()``. Either way the enumeration must be dense and
+unique over exactly the launched workers, and the host worker count and host coverage
+derivation must be in the same unit. These slab bodies never read ``asctile.block_num()``;
+coverage is a host-side obligation.
 """
 
 from asc.experimental import asctile
@@ -85,6 +99,11 @@ def softmax_resident(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddres
     Requires ``tile_cols >= num_cols`` and the resident live set within UB capacity.
     Computes in an explicit fp32 working row: the loaded row is promoted to fp32
     BEFORE max/exp/sum, and the normalized result casts to the output dtype on store.
+
+    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
+    under the shared-parent-block model of this module's worker-index note; under a
+    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
+    worker count.
     """
     x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     out_gm = asctile.global_tensor(out_ptr, [num_rows, num_cols])
@@ -118,6 +137,11 @@ def softmax_streaming(x_ptr: asctile.GlobalAddress, out_ptr: asctile.GlobalAddre
     ``asctile.maximum``, ``s`` rescales by ``exp(m_old - m_new)`` and adds the new
     segment's ``exp(x - m_new)``. Pass 2 re-reads segments and writes ``exp(x - m)/s``
     cast to the declared output dtype ``out_gm.dtype``.
+
+    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
+    under the shared-parent-block model of this module's worker-index note; under a
+    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
+    worker count.
     """
     x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     out_gm = asctile.global_tensor(out_ptr, [num_rows, num_cols])
@@ -163,6 +187,11 @@ def rmsnorm_resident(x_ptr: asctile.GlobalAddress, gamma_ptr: asctile.GlobalAddr
     ``rstd = rsqrt(sum(x^2)/num_cols + epsilon)`` in fp32; the normalized output casts
     to the declared output dtype ``out_gm.dtype`` on store; ``gamma`` loaded once and
     reused by every row block. Requires ``tile_cols >= num_cols`` within UB capacity.
+
+    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
+    under the shared-parent-block model of this module's worker-index note; under a
+    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
+    worker count.
     """
     x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     g_gm = asctile.global_tensor(gamma_ptr, [num_cols])
@@ -199,6 +228,11 @@ def rmsnorm_streaming(x_ptr: asctile.GlobalAddress, gamma_ptr: asctile.GlobalAdd
     Pass 1 accumulates the fp32 sum of squares (addition, identity 0); pass 2 re-reads
     each segment, loads the matching ``gamma`` chunk, and writes the normalized output
     cast to the declared output dtype ``out_gm.dtype``.
+
+    Worker index: the ``block_idx() * sub_block_num() + sub_block_idx()`` form holds only
+    under the shared-parent-block model of this module's worker-index note; under a
+    unit-enumerated ``block_idx()`` use ``worker = asctile.block_idx()`` and match the host
+    worker count.
     """
     x_gm = asctile.global_tensor(x_ptr, [num_rows, num_cols])
     g_gm = asctile.global_tensor(gamma_ptr, [num_cols])

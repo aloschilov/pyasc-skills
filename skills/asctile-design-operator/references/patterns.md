@@ -167,11 +167,16 @@ verdict. Symbolic parameters: `rows_per_block`, and either `row_tile` (resident)
 ### Wide-row softmax comparison (symbolic)
 
 Semantics: `out[r, :] = softmax(x[r, :])` over `C` columns, rows independent, dtype and
-precision policy from the brief. Let `row_bytes = C * sizeof(dtype)` and let the
-resident live set be the input row tile, the output row tile, and any auxiliary buffer;
-the input and output row tiles are distinct live buffers. Streaming counts the same way:
-an input and an output segment tile plus partials, since the normalize pass holds both
-segment tiles live at once. The auxiliary terms are:
+precision policy from the brief. Residency legality is the **sum of the simultaneously live
+physical tile footprints**, not a fixed count of row tiles: every live tile is counted once, at
+its own dtype and at its own aligned local extent, for the symbolic row-block size
+`rows_per_block`. The input tile, any promoted working tile, the output tile, and the
+auxiliary buffers are separate physical buffers with separate dtypes, so a structure that
+promotes to a wider working dtype or casts to a narrower output dtype costs more or less than
+two row tiles. `row_bytes = C * sizeof(dtype)` is retained only for the scoped special case
+stated in the block below. Streaming counts the same way: every segment tile live in the peak
+pass, plus the partials, since the normalize pass holds its segment tiles live at once. The
+auxiliary terms are:
 
 - `resident_aux_bytes`: total bytes of all auxiliary buffers simultaneously live with
   the row tiles — running partials such as the row max/sum plus any exp or normalization
@@ -181,12 +186,19 @@ segment tiles live at once. The auxiliary terms are:
   online variant; zero when none.
 
 ```text
-resident legality:
-  2 * row_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity
+physical tile footprints (each counted once, at its own dtype and its own aligned local
+extent; rows_per_block is the symbolic row-block size and unit(d) is the 32-byte unit in
+elements of dtype d):
+  in_tile_bytes      = rows_per_block * align_up(C, unit(in_dtype))      * sizeof(in_dtype)
+  working_tile_bytes = rows_per_block * align_up(C, unit(working_dtype)) * sizeof(working_dtype)
+  out_tile_bytes     = rows_per_block * align_up(C, unit(out_dtype))     * sizeof(out_dtype)
+
+resident legality (general): in_tile_bytes + working_tile_bytes + out_tile_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity
+  2 * row_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity   # scoped special case ONLY: exactly one input row tile and one output row tile live at once, both at one dtype and one aligned extent, with no separate working tile
   (plus the installed fused-op tile contract, if that mechanism is selected)
 
 streaming legality (any C; peak pass live set):
-  2 * seg_bytes(seg_extent, dtype) + streaming_aux_bytes <= queried_active_profile_UB_capacity
+  seg_bytes(in_seg, in_dtype) + seg_bytes(work_seg, working_dtype) + seg_bytes(out_seg, out_dtype) + streaming_aux_bytes <= queried_active_profile_UB_capacity
 ```
 
 - **Structure R (row-resident):** phases `load_row → row_max → subtract/exp → row_sum →
