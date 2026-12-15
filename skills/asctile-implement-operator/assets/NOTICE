@@ -14,7 +14,7 @@ Upstream source
 Repository: https://gitcode.com/vladimirlaz/asctile_demos/tree/templates
 Commit:     0b913d925d8fc90c3742b444bb60bfc308036a83
 Files adapted from the upstream `templates/` directory:
-    elementwise.py, reduction_broadcast.py, rowwise.py, tiling.py
+    elementwise.py, reduction_broadcast.py, rowwise.py, tiling.py, cv_mixed.py
 
 License text source
 -------------------
@@ -64,6 +64,21 @@ candidate runtime package. Specific adaptations:
   shapes, and itemsizes are explicit arguments; zero/invalid inputs raise ValueError.
   The 256-byte minimum tile and minimum-iteration group count are labelled initial
   heuristics that always yield to the queried bank capacity.
+
+* Cube assets (cube.py and cube_vector.py, adapted from the upstream `cv_mixed.py`
+  AIC and CV patterns): the upstream host-padded operand allocations, padded GM
+  descriptors (`m_pad`/`n_pad`/`k_pad`), positional `TILING` tuple contract, arbitrary
+  launchers, and upstream result claims were NOT carried over. Both kernels describe GM
+  with its TRUE logical extents and use static padded local tile shapes with a plain
+  GM→L1 `copy_in` (no masked BT/L1/L0A/L0B load), guard every empty M/N sub-tile before
+  any load, accumulator or store work, keep one fp32 `zeros_acc` accumulator outside
+  every K loop, accumulate with `matmul_acc`, and clamp only the output store.
+  cube_vector.py adds the mixed-pipe epilogue as a plain manual L0C→UB
+  SplitByM/SplitByN transfer (no fused ReLU/quantization and no CV-strategy region),
+  the same-task `block_idx()/sub_block_num()` traversal with per-shard offsets and
+  empty-shard guards, an fp32 UB bias+ReLU epilogue, and exactly one final output cast.
+  Bank budgets (L0A/L0B/L0C/L1/UB) are documented as independent, with the applied
+  profile values labelled as an example rather than a universal capacity.
 
 No upstream generator, registry, tests, conftest, workspaces, or results files are
 included. No Simulator/NPU compilation or execution was performed or is claimed for
