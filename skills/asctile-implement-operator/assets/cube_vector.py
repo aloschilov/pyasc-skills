@@ -58,6 +58,32 @@ Assumptions and restrictions (bind them at the call site; the bodies do not re-c
     ``asctile.block_num()``/``asctile.block_idx()``. Loop form follows the applied Cube
     references (``range(..., unroll_factor=...)``); keep one form per kernel.
 
+Grid-index units (REQUIRED assumption — the formula alone does not imply it). The same-task
+mapping above is correct only when ``asctile.block_idx()`` is SUB-BLOCK-SENSITIVE at
+``cv_ratio=2`` (each AIV unit observes its own index, so dividing by ``sub_block_num()``
+collapses the two AIVs of one AIC back to ONE logical task) while ``asctile.block_num()``
+is the LAUNCHED LOGICAL-TASK COUNT. The step in these bodies is ``asctile.block_num()``. If
+the installed ``block_num()`` is instead UNIT-SENSITIVE (it counts AIV units), start and step
+would be in different units and the step MUST become
+``asctile.block_num() / asctile.sub_block_num()``. Do not rewrite this locally documented
+formula blindly: re-query the installed block/sub-block index semantics for the active
+profile and keep ``start`` and the step in ONE unit.
+Coverage proof required before adapting: with ``tiles_num`` GREATER than the launched logical
+block count (so the grid-stride loop actually wraps), enumerate ``start + i * step`` for every
+logical task and show that every output tile is stored EXACTLY once — a step that is too large
+leaves tiles unwritten, a step that is too small stores tiles twice.
+
+M/N padding versus K padding (do not conflate them). The static padded local tiles pad all
+three axes, but only the M/N pad lanes are harmless by construction: they are DISCARDED by
+the clamped ``real_shape`` stores and never reach GM. A padded K lane is different — it
+MULTIPLIES INTO REAL OUTPUT LANES through ``matmul_acc``, so this static-padded family is
+valid only when out-of-extent K reads CONTRIBUTE ZERO. This asset requests no such zero (a
+masked Cube load is unavailable on BT/L1/L0A/L0B), so that is an assumption to revalidate on
+the ACTIVE profile, not a universal runtime claim: when the recorded evidence does not cover
+the K tail of the actual shape, either revalidate that out-of-extent K reads contribute zero
+on the active profile or use a legal structure with ``k_L1`` DIVIDING ``k`` (so
+``ceildiv(k, k_L1) * k_L1 == k`` and no out-of-extent K read exists at all).
+
 Independent bank budgets: L0A (A operand tiles only), L0B (B operand tiles only), L0C
 (fp32 accumulators), L1 (all live A/B staging tiles) and UB (the split accumulator, the
 bias operand, its broadcast, and the live add/ReLU/cast intermediates) are budgeted

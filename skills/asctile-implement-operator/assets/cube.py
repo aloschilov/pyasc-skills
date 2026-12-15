@@ -63,6 +63,17 @@ validated local structure (applied simulator evidence for M=72, N=80, K=56 in
 on interpreter semantics and not an NPU guarantee; do not claim arbitrary pad values are
 available on this path. No Simulator/NPU compilation or execution was performed or is
 claimed for this asset.
+
+M/N padding versus K padding (do not conflate them). The static padded local tiles pad all
+three axes, but only the M/N pad lanes are harmless by construction: they are DISCARDED by
+the clamped ``real_shape`` stores and never reach GM. A padded K lane is different — it
+MULTIPLIES INTO REAL OUTPUT LANES through ``matmul_acc``, so this static-padded family is
+valid only when out-of-extent K reads CONTRIBUTE ZERO. This asset requests no such zero (a
+masked Cube load is unavailable on BT/L1/L0A/L0B), so that is an assumption to revalidate on
+the ACTIVE profile, not a universal runtime claim: when the recorded evidence does not cover
+the K tail of the actual shape, either revalidate that out-of-extent K reads contribute zero
+on the active profile or use a legal structure with ``k_L1`` DIVIDING ``k`` (so
+``ceildiv(k, k_L1) * k_L1 == k`` and no out-of-extent K read exists at all).
 """
 
 from asc.experimental import asctile
