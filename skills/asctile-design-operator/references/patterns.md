@@ -168,15 +168,25 @@ verdict. Symbolic parameters: `rows_per_block`, and either `row_tile` (resident)
 
 Semantics: `out[r, :] = softmax(x[r, :])` over `C` columns, rows independent, dtype and
 precision policy from the brief. Let `row_bytes = C * sizeof(dtype)` and let the
-resident live set be the input row tile, the output row tile, and any auxiliary buffer.
+resident live set be the input row tile, the output row tile, and any auxiliary buffer;
+the input and output row tiles are distinct live buffers. Streaming counts the same way:
+an input and an output segment tile plus partials, since the normalize pass holds both
+segment tiles live at once. The auxiliary terms are:
+
+- `resident_aux_bytes`: total bytes of all auxiliary buffers simultaneously live with
+  the row tiles — running partials such as the row max/sum plus any exp or normalization
+  workspace the selected phases keep live; zero when the structure keeps none.
+- `streaming_aux_bytes`: total bytes of the running partials and per-pass workspace live
+  alongside the segment tiles — for example `(m, s)` and any rescaling workspace of the
+  online variant; zero when none.
 
 ```text
 resident legality:
-  row_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity
+  2 * row_bytes + resident_aux_bytes <= queried_active_profile_UB_capacity
   (plus the installed fused-op tile contract, if that mechanism is selected)
 
-streaming legality (any C):
-  seg_bytes(seg_extent, dtype) + streaming_aux_bytes <= queried_active_profile_UB_capacity
+streaming legality (any C; peak pass live set):
+  2 * seg_bytes(seg_extent, dtype) + streaming_aux_bytes <= queried_active_profile_UB_capacity
 ```
 
 - **Structure R (row-resident):** phases `load_row → row_max → subtract/exp → row_sum →
