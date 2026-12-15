@@ -9,6 +9,14 @@ These are installed Vector capabilities and applied facts, not an operator regis
 permission list. Use only the mechanisms required by the complete brief, and revalidate
 any dtype/shape/profile combination that the applied evidence does not cover.
 
+Adaptable reference assets for this route are [assets/elementwise.py](../assets/elementwise.py),
+[assets/reduction_broadcast.py](../assets/reduction_broadcast.py),
+[assets/rowwise.py](../assets/rowwise.py), and the Vector helpers in
+[assets/tiling.py](../assets/tiling.py). They are reference assets — readable adaptation material,
+not authority: the installed facts in this file and the installed package decide every API and
+legal question, and each asset's explicit assumptions must be revalidated for the actual dtype,
+shape, and active profile. The candidate inlines or adapts a body; it never imports an asset.
+
 ## Route and GM ↔ UB data path
 
 - Pure Vector compute operates on UB `LocalTensor`s. `copy_in(..., location=Auto)`
@@ -30,36 +38,37 @@ any dtype/shape/profile combination that the applied evidence does not cover.
   accesses at or beyond the GM edge can produce illegal DMA even when values and output
   guards happen to pass.
 
-## Bounded flat elementwise skeleton
+## Flat elementwise mapping
 
-Use the brief's selected mapping. For flat elementwise work, grid-stride tiles make the
+Use the brief's selected mapping. A complete adaptable body for the contiguous-slab form — one
+contiguous slab per worker, wholly in-extent interior tiles, and exactly one masked tail — is
+[assets/elementwise.py](../assets/elementwise.py). The grid-stride form below is the equally legal
+alternative when the brief's ownership wants per-tile stride instead of per-worker slabs. Whichever
+mapping is selected:
+
+- Inside `launch`, choose `block_num = min(Launcher.get_core_num(), ceildiv(n, tile))` (or a
+  smaller positive, source-derived choice) and launch `elementwise[block_num](...)`. The kernel
+  must use the launched `asctile.block_num()`, not the host value as a baked constant.
+- A runtime-scalar clamp may use builtin `min`; the installed JIT maps builtin `min` to
+  `PlainValue.min` for scalars. Recheck that mapping on the installed package.
+- For `out = a + b`, zero padding is neutral and only valid lanes are stored. A contiguous
+  slab or per-core-row mapping is also valid only when its per-block iteration bounds and
+  `real_shape` exclude every empty/out-of-extent access; derive slab length from the exact
+  same loop count.
+
+The grid-stride form, shown here as a mapping fragment rather than a complete kernel, keeps the
 coverage and tail proof direct:
 
 ```python
-@asctile.jit
-def elementwise(a_ptr: asctile.GlobalAddress, b_ptr: asctile.GlobalAddress,
-                out_ptr: asctile.GlobalAddress, n: int,
-                tile: asctile.ConstExpr[int], uf: asctile.ConstExpr[int]):
-    a_gm = asctile.global_tensor(a_ptr, [n])
-    b_gm = asctile.global_tensor(b_ptr, [n])
-    out_gm = asctile.global_tensor(out_ptr, [n])
-    tile_count = asctile.ceildiv(n, tile)
-    for t in asctile.range(asctile.block_idx(), tile_count, asctile.block_num(),
-                           unroll_factor=uf):
-        offset = t * tile
-        valid = min(tile, n - offset)  # installed JIT maps builtin min to PlainValue.min for scalars
-        a = asctile.copy_in(a_gm, [offset], [tile], real_shape=[valid], pad_value=0)
-        b = asctile.copy_in(b_gm, [offset], [tile], real_shape=[valid], pad_value=0)
-        asctile.copy_out(a + b, out_gm, [offset], real_shape=[valid])
+tile_count = asctile.ceildiv(n, tile)
+for t in asctile.range(asctile.block_idx(), tile_count, asctile.block_num(),
+                       unroll_factor=uf):
+    offset = t * tile
+    valid = min(tile, n - offset)
+    a = asctile.copy_in(a_gm, [offset], [tile], real_shape=[valid], pad_value=0)
+    b = asctile.copy_in(b_gm, [offset], [tile], real_shape=[valid], pad_value=0)
+    asctile.copy_out(a + b, out_gm, [offset], real_shape=[valid])
 ```
-
-Inside `launch`, choose `block_num = min(Launcher.get_core_num(), ceildiv(n, tile))` (or a
-smaller positive, source-derived choice) and launch `elementwise[block_num](...)`. The kernel
-must use the launched `asctile.block_num()`, not the host value as a baked constant.
-For `out = a + b`, zero padding is neutral and only valid lanes are stored. A contiguous
-slab or per-core-row mapping is also valid only when its per-block iteration bounds and
-`real_shape` exclude every empty/out-of-extent access; derive slab length from the exact
-same loop count.
 
 ## Exact tiling, grid, loops, and options
 
@@ -96,6 +105,12 @@ same loop count.
   literal tables, or runtime derivations in `operator.py`. Runtime scalar
   values do not by themselves create distinct JIT specializations; do not build smoke or
   Verify validity around a guessed cache-entry count.
+- Pure initial-sizing and scheduling helpers — `align_up`/`align_down`, `ceildiv`,
+  `elems_per_align_unit`, `positive_grid`, `ub_tile_elems`, `contiguous_schedule`, `tail_of`, and
+  `tail_class` — are in [assets/tiling.py](../assets/tiling.py). They take explicit capacities,
+  core counts, shapes, and itemsizes, never query hardware, and are initial-sizing helpers rather
+  than an acceptance oracle; `Launcher.check_memory_overflow` on the real compilation remains
+  authoritative.
 
 ## Reduction, normalization, shape, and mutation correctness
 
@@ -127,6 +142,10 @@ dtype/shape/architecture combination.
   lanes, and specify association/evaluation order, intermediate precision, owner of the final
   combine, and whether deterministic or bitwise-repeatable results are required. Do not treat
   a missing combine example as infeasibility or assume floating reassociation is permitted.
+- Complete adaptable bodies for last-axis and axis-0 sum/max, including the streaming combine with
+  the operation's real combinator, single-owner axis-0 strips, and vector/scalar broadcast, are in
+  [assets/reduction_broadcast.py](../assets/reduction_broadcast.py). The dtype, identity, and
+  combine rules above remain authoritative for every adaptation.
 
 ### Multi-output normalization
 
@@ -146,7 +165,10 @@ Map every result to its declared semantic output, GM destination, shape/dtype, a
 oracle; never discard mean/rstd/variance or confuse rstd with variance. Load gamma/beta at their
 true logical extents and account for padded lanes. The fused operation is optional when the brief
 permits a decomposed legal graph, but decomposition must preserve epsilon placement, precision,
-all outputs, and architecture-specific semantics.
+all outputs, and architecture-specific semantics. Row-resident and streaming softmax/RMSNorm
+bodies, with their residency capacity conditions, are in
+[assets/rowwise.py](../assets/rowwise.py); the installed contracts above stay authoritative, and
+the asset's residency formulas must be checked against the queried active profile.
 
 ### Transpose, gather, scatter, and reindex
 

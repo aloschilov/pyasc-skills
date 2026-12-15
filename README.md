@@ -83,6 +83,29 @@ same-signature local hypotheses, two structural reissues, and two uncertain redu
 children. Exhaustion stops edits and returns the reason plus raw output; a new child never resets
 the budget.
 
+## Pattern guidance and reference assets
+
+Pattern knowledge is split by role and never becomes a registry:
+
+- **Design** compares structural pattern families in
+  [patterns.md](skills/asctile-design-operator/references/patterns.md) and records the selected
+  structure inside the brief's existing Route/phase-graph and Tile-constraints sections. Design
+  reads no Python assets and chooses no final tile, unroll, or grid numbers.
+- **Implement** loads only the mechanism-relevant reference kernels and pure tiling helpers in the
+  Implement skill's `assets/` directory — for example
+  [assets/tiling.py](skills/asctile-implement-operator/assets/tiling.py) and
+  [assets/rowwise.py](skills/asctile-implement-operator/assets/rowwise.py) — for the phase
+  mechanisms the brief declares, adapts them into one self-contained `operator.py`, and owns every
+  numeric source value. The route references stay authoritative for installed and legal
+  constraints; see [Implement](skills/asctile-implement-operator/SKILL.md).
+
+Assets are never a candidate runtime dependency: a delivered `operator.py` never imports, reads,
+or ships them, and an operator whose mechanism no asset covers is synthesized from the brief and
+the installed contracts rather than refused. Candidates are written so that each tune-eligible
+numeric choice has one named source definition with dependent quantities derived as expressions.
+The [deferred Tune boundary](#deferred-tune-boundary) is unchanged: no TUNE.md and no Tune skill
+exist, and values-only literal edits remain future Tune work.
+
 ## Quick start
 
 1. Use a supported Linux AArch64 or x86_64 target from the selected wheel compatibility list and

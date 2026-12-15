@@ -63,6 +63,44 @@ An unknown route is an incomplete-brief defect, not permission to load every ref
 describes actual pipes and may span multiple kernels/phases; the route is not an operator-name or
 template registry.
 
+## Pattern assets and mechanism-keyed loading
+
+`assets/` holds readable reference kernels and pure-Python tiling helpers for adaptation. They are
+reference assets, not an operator registry, not a template allowlist, and not an infeasibility
+gate. The route references above stay authoritative for installed API and legal constraints; an
+asset never overrides them, and when an asset and the installed package disagree about an
+installed fact, the installed package wins.
+
+Before writing first-candidate code, read the brief's phase graph and load only the assets for the
+phase mechanisms it actually declares. Selection is mechanism-keyed and never by operator name.
+
+| Phase mechanism in the brief | Load for adaptation | Notes |
+|---|---|---|
+| Elementwise math over a logical extent | [assets/elementwise.py](assets/elementwise.py) | contiguous slab plus one masked tail; replace the expression, keep the loop and tail structure |
+| Reduction with partial combine, or broadcast/reuse | [assets/reduction_broadcast.py](assets/reduction_broadcast.py) | sum/max combinators and identity pads, axis-0 ownership, vector/scalar broadcast |
+| Rowwise fused normalization | [assets/rowwise.py](assets/rowwise.py) | row-resident versus streaming softmax and RMSNorm |
+| Cube contraction | [assets/cube.py](assets/cube.py) | complete K reduction, fp32 L0C accumulator, clamped direct store |
+| Cube+Vector composition | [assets/cube.py](assets/cube.py) + [assets/cube_vector.py](assets/cube_vector.py) | manual-split epilogue around a complete Cube reduction |
+| Initial tiling, scheduling, and bank budgeting | the family-relevant section of [assets/tiling.py](assets/tiling.py) | pure helpers with explicit capacities and shapes |
+
+- **Vector-only mechanisms** load no Cube asset and no Cube reference; the conditional exception
+  in the route table still governs when `vector.md` is loaded beside `cube-vector.md`.
+- **Composite operators** select per phase and may combine several assets; one asset never implies
+  another, and an asset for one phase is not evidence for a different phase.
+- **Uncovered mechanisms** use free synthesis from the brief and the installed contracts; a
+  missing asset never implies infeasibility and is not a contract defect.
+- **Load tiling helpers only for the family that needs them:** alignment, `ceildiv`,
+  `positive_grid`, `ub_tile_elems`, and `contiguous_schedule` for Vector mechanisms;
+  `cube_base_k`, `cube_l1_k`, and `cube_accumulator_fits` for Cube mechanisms.
+- **Check each asset's explicit assumptions before adapting it.** Dtype acceptance, alignment,
+  divisibility, capacity, grid-index units, tail handling, and residency limits are stated per
+  asset and are not re-checked in the bodies; revalidate them against the brief, the queried
+  active profile, and the installed package. An unmet assumption is a reason to adapt or
+  synthesize, never a reason to copy the body unchanged.
+- **No runtime dependency.** The candidate inlines or adapts the selected structure into one
+  self-contained `operator.py`; it never imports an asset, reads an asset file, embeds an asset
+  path, or depends on the skill directory at run time.
+
 ## Canonical source-only candidate contract
 
 ### Exact public boundary
@@ -114,7 +152,8 @@ def launch(
 
 All final values are source-only constants, literal tables, or runtime derivations in
 `operator.py`, including tiles, loop/unroll values, grid parameters, JIT options, cache policies,
-boundary choices, and per-variant values. The candidate never reads external configuration,
+boundary choices, and per-variant values, written under the tunable-by-construction conventions
+below. The candidate never reads external configuration,
 external files, `brief.md`, `test_operator.py`, or environment variables. No external merge or
 mandatory container name exists. Implementation-value changes are source changes to `operator.py`.
 
@@ -134,32 +173,73 @@ embedded absolute path, or task/run bookkeeping in `operator.py`. Candidate code
 `asctile.set_platform`, mutate environment variables (including `os.environ`), or select a
 backend/profile through environment changes. The Verify driver owns execution environment facts.
 
+## Tunable-by-construction source values
+
+Every tune-eligible numeric choice in `operator.py` — tile extents, loop/unroll factors, grid
+bounds, buffered copy counts, alignment units, and per-variant values — is written so that a later
+values-only edit cannot silently change structure:
+
+- **One named source definition per eligible value.** Each choice appears exactly once, as a named
+  module-level constant or as a literal-table entry, never as a repeated inline number.
+- **Per-variant bindings.** A per-variant literal table binds each variant to its own entry, and no
+  variant silently reuses another variant's literal.
+- **Dependent quantities are expressions.** Tile counts, slabs, grid bounds, tail extents,
+  offsets, and trip counts are derived from those definitions; there is never a second literal
+  that must be edited in step with the first.
+- **Constraint preservation.** Alignment, divisibility, capacity, coverage, and boundary guards are
+  re-derived from the named values rather than restated, so a permitted change keeps every
+  invariant; an edit that would violate a stated constraint is not a permitted value change and
+  belongs to a new candidate with new evidence.
+
+The shape of the convention, as an illustration rather than a required spelling:
+
+```python
+_VARIANTS = {"tail": {"tile": 512, "uf": 2}}        # per-variant literal-table entries
+tile = _VARIANTS[variant]["tile"]                   # one named source definition
+uf = _VARIANTS[variant]["uf"]
+tiles = -(-n // tile)                               # dependent quantities are expressions
+grid = min(Launcher.get_core_num(), tiles)          # host launch bound; kernel indexing uses
+#                                                    asctile.block_num() / block_idx()
+```
+
+This convention prepares a future values-only Tune role. It does not authorize anyone to change
+algorithms, derivations, semantics, or constraints: those remain Design-owned, and surface or
+derivation changes remain Implement-owned. No TUNE.md and no Tune skill exist in this repository,
+and the deferred Tune boundary is unchanged.
+
 ## Procedure
 
 Work in this order.
 
-1. **Choose exact source values.** Stay inside the brief's structure and tile constraints. Derive
+1. **Select mechanisms and load only the assets they need.** Before writing any candidate code,
+   read the brief's phase graph, decide which phase mechanisms it declares, and load only the
+   assets for those mechanisms plus the matching route references. Check each selected asset's
+   explicit assumptions against the brief, the queried active profile, and the installed package;
+   adapt the structure, or synthesize freely when no asset covers the mechanism. The candidate
+   stays self-contained and never imports an asset.
+2. **Choose exact source values.** Stay inside the brief's structure and tile constraints. Derive
    per-variant tile values, loop/unroll counts, launch bounds/grid, and options from actual shapes,
    dtypes, queried active-profile resources, and the selected boundary strategy. Keep runtime
    extents runtime and branch empty/no-op cases before positive launch calculations. Encode every
-   final value directly as an `operator.py` constant, literal table entry, or runtime derivation.
+   final value directly as an `operator.py` constant, literal table entry, or runtime derivation,
+   using the tunable-by-construction source conventions above.
    Never bake a queried core count into kernel indexing: use `asctile.block_num()` and
    `asctile.block_idx()` and prove logical coverage without overlap, gaps, empty out-of-range
    tiles, or accesses outside true extents.
-2. **Write `operator.py`.** Implement the brief's phase graph with local kernels/helpers and the
+3. **Write `operator.py`.** Implement the brief's phase graph with local kernels/helpers and the
    exact launch boundary above. Fill every supplied `new_output` target and mutate existing
    in-place/accumulated inputs exactly as declared; never substitute candidate-owned output
    storage. Return every semantic output under the declared name and preserve multi-kernel
    ordering and in-place initial-value semantics. Keep all JIT launches inside `launch`; do not add
    a protocol entrypoint, sibling candidate module, authoritative measurement, or reporting code.
-3. **Compile early, then smoke diagnostically.** Execute required early compile probes and the
+4. **Compile early, then smoke diagnostically.** Execute required early compile probes and the
    smallest useful smoke cases with `python -I -B`. Use only independent inline disposable probe
    commands; never create, edit, read, or run `test_operator.py` or a candidate-specific substitute.
    Put compiler caches and captures only in disposable sibling-temp locations. Separate processes
    and fresh cache locations are used when required by the brief/backend. Smoke creates no
    persistent artifacts, no authoritative verdict, and no additional workspace files. Fix local
    errors by changing one hypothesis at a time and rerunning the smallest failing case.
-4. **Return for independent verification.** State exact commands, environment/cache facts,
+5. **Return for independent verification.** State exact commands, environment/cache facts,
    source-value choices, memory/smoke output, and unresolved defects in the ordinary result. Do not
    tune against ticks or declare success from smoke output. Independent Verify creates/finalizes its
    test before candidate exposure and produces every acceptance outcome after a full suite.
