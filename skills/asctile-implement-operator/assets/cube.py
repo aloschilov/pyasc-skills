@@ -72,8 +72,13 @@ valid only when out-of-extent K reads CONTRIBUTE ZERO. This asset requests no su
 masked Cube load is unavailable on BT/L1/L0A/L0B), so that is an assumption to revalidate on
 the ACTIVE profile, not a universal runtime claim: when the recorded evidence does not cover
 the K tail of the actual shape, either revalidate that out-of-extent K reads contribute zero
-on the active profile or use a legal structure with ``k_L1`` DIVIDING ``k`` (so
-``ceildiv(k, k_L1) * k_L1 == k`` and no out-of-extent K read exists at all).
+on the active profile or use a legal structure that removes the out-of-extent K read at BOTH
+K levels: ``k_L1`` DIVIDING ``k`` AND ``base_k`` DIVIDING ``k_L1``, i.e.
+``ceildiv(k, k_L1) * k_L1 == k`` AND ``ceildiv(k_L1, base_k) * base_k == k_L1``.
+``k_L1`` DIVIDING ``k`` ALONE IS NOT SUFFICIENT: the inner loop still runs
+``ceildiv(k_L1, base_k)`` L0 slices per slab, so a ``base_k`` that does not divide ``k_L1``
+READS PAST THE STAGED L1 SLAB even when the outer GM->L1 load is exactly in extent. Only
+both conditions together prove that no out-of-extent K read exists at either K level.
 """
 
 from asc.experimental import asctile
