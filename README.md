@@ -383,3 +383,7 @@ challengers with `brief.md + operator.py + test_operator.py`. Values-only litera
 Tune; surface/derivation/code changes belong to Implement; semantics, route, constraints, and
 performance-contract changes belong to Design. Verify retains the correctness and comparison
 verdict. No challenger promotion occurs without the applicable fresh independent evidence.
+
+## Compiler and CaModel regression checks
+
+Run `bash ci/run.sh` to qualify the fixed compiler probes and the elementwise asset in the pinned CPU simulator image. See [CI and delivery](ci/README.md) for issue-specific reproduction, local model review and packaging.
