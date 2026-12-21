@@ -1,2 +1,2 @@
 self-hosted-runner:
-  labels: [pyasc-camodel]
+  labels: [pyasc-camodel, pyasc-qwen]

@@ -2,7 +2,7 @@ name: AscTile CPU qualification
 on:
   pull_request:
   push:
-    branches: [main, '**/ci/**', 'ci/**']
+    branches: [main, 'ci/**']
     tags: ['v*']
   workflow_dispatch:
 
@@ -17,7 +17,10 @@ jobs:
   qualify:
     name: Compile and CaModel
     # Never automatically check out a fork PR on a Docker socket runner.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: generate
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, Linux, ARM64, pyasc-camodel]
     timeout-minutes: 30
     steps:
@@ -41,9 +44,36 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Deliver tested skills on main and version tags
-        if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        if: success() && needs.generate.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: pyasc-skills-${{ github.sha }}-${{ github.run_attempt }}
           path: dist/
           if-no-files-found: error
+
+  generate:
+    name: Generate and test Qwen kernels
+    # The runner has access to a local Ollama service and the Docker socket.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, ARM64, pyasc-camodel, pyasc-qwen]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Generate four kernels with local Qwen
+        run: |
+          mkdir generation-results
+          git rev-parse HEAD > generation-results/commit.txt
+          python3 -IB ci/generate.py generation-results --host host.docker.internal
+      - name: Compile fresh candidates and compare simulator outputs with Torch
+        if: always() && !cancelled()
+        run: python3 -IB ci/check_generation.py generation-results
+      - name: Preserve requests, responses, generated source and diagnostics
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: qwen-${{ github.sha }}-${{ github.run_attempt }}
+          path: generation-results/
+          if-no-files-found: error
+          retention-days: 30

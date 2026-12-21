@@ -386,4 +386,4 @@ verdict. No challenger promotion occurs without the applicable fresh independent
 
 ## Compiler and CaModel regression checks
 
-Run `bash ci/run.sh` to qualify the fixed compiler probes and the elementwise asset in the pinned CPU simulator image. See [CI and delivery](ci/README.md) for issue-specific reproduction, local model review and packaging.
+Run `bash ci/run.sh` to qualify the fixed compiler probes and the elementwise asset in the pinned CPU simulator image. A separate job generates four new kernels with local Qwen via Ollama and tests the resulting source. See [CI and delivery](ci/README.md) for the distinction between fixed controls and generation checks, local reproduction and packaging.

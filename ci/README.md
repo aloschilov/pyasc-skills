@@ -24,10 +24,36 @@ For a single issue run e.g. `EVIDENCE_DIR=/tmp/ub-repro bash ci/run.sh ub`. Subs
 
 **Local model review.** On a machine with local Ollama and the qwen3-coder:30b digest pinned in local_review.py, run `python3 -IB ci/local_review.py > review.json`. This optional four-choice diagnostic reads the Implement skill and vector reference. It records the prompt hash, model digest, choices and mismatches. A mismatch exits 1. No model response is executed, no remote fallback is used, and this diagnostic cannot grant a pass. Full model regeneration is outside the deterministic CI test.
 
+## Fresh generation with local Qwen
+
+**Generate and test Qwen kernels** requests Python source for four reduced tasks from local Ollama. Each request includes the current Implement skill, vector reference and elementwise asset, a small API note and a task-specific ABI. The model receives no candidate answers, fixed probes or expected diagnostics. It writes one JIT kernel per task. The harness supplies host arguments and independent reference tensors.
+
+Use the local `qwen3-coder:30b` digest in [generate.py](generate.py). From the repository root, choose a fresh directory per seed.
+
+```bash
+python3 -IB ci/generate.py generation-results --seed 19
+python3 -IB ci/check_generation.py generation-results
+```
+
+Local runs default to loopback. The Docker Desktop runner uses `--host host.docker.internal` and needs the additional `pyasc-qwen` label. Set `OLLAMA_PORT` in the runner environment for a non-default local port. An absent model or incomplete generation fails the job. No remote model fallback is configured. A fixed seed does not guarantee identical output across runs.
+
+| Case | Generated decision | Checked domain |
+|---|---|---|
+| #7 | Annotate compile-time tile and dtype parameters | Add one to 64 FP32 elements and convert to FP16 |
+| #8 | Select an integer conversion with nearest-even rounding | 256 integral FP32 values, 255 ties with neighbours and three boundary checks, all pre-clamped |
+| #9 | Choose TILE and cover a full row with one worker | All 65536 FP32 outputs, including tiles after the first |
+| #10 | Search by runtime key, then copy one block | First square at least 0, 49, 50 or 16129 among indices 0 through 127 |
+
+The raw response and extracted source are retained. Only an enclosing Markdown code fence may be removed. The runner checks source hashes and launches each stage in a fresh unprivileged, network-disabled, read-only container with temporary storage. Only the candidate and test driver are mounted, both read-only. The Python syntax filter limits scope. Run on an isolated disposable worker appropriate for untrusted code.
+
+The job attempts every case. Only successful compilation followed by exact synchronized CaModel checks passes. A matching rejection is a **failure** of generation. An unrelated error, output mismatch or missing result also fails and is reported separately. Consult the per-stage logs for compiler messages and UB sizes. The artifact includes the prompt, generation settings, Ollama version, source hash and summary. The fixed checks still run after generation failures and release uploads require both jobs to pass.
+
+These are single-turn generation tests. They do not replay the historical GLM agent sessions, test the full operators, measure failure probabilities or establish that a specific skill caused the error. To evaluate a fix, compare matched tasks and seeds before and after the change, retaining drafts separately from final deliveries.
+
 ## Self-hosted runner
 
 Use an ephemeral Linux ARM64 runner labelled `pyasc-camodel` registered to the repository running the workflow. A runner registered to a different repository cannot pick up this job. Install Bash, Docker CLI, Python 3.10+ and sha256sum. Preload the image from `ci/image.txt` or grant the Docker daemon pull access. For a containerized runner on Docker Desktop, mount the runner work directory at the same absolute path on both sides so the sibling containers see the checkout.
 
 Only run reviewed code on the Docker host. Access to the Docker socket grants control of the daemon. Restrict runner access and workflow approvals at repository level. The same-repository PR condition alone cannot protect against a modified workflow. For a fork, review the exact commit and run on its own isolated runner or push the reviewed commit to a trusted `ci/**` branch. Verify the run SHA before merging. A skipped fork PR job is insufficient evidence.
 
-**Delivery.** Same-repository pull requests, pushes to branches with a `ci/` path component and manual runs validate the archive without publishing it. A green main push or version tag also uploads the tested skills ZIP and SHA-256 manifest as a GitHub Actions artifact. Logs and input hashes are retained for 30 days. A failed job never delivers a package. The workflow does not modify repository settings.
+**Delivery.** Same-repository pull requests, pushes to `ci/**` branches and manual runs validate the archive without publishing it. A green main push or version tag also uploads the tested skills ZIP and SHA-256 manifest as a GitHub Actions artifact. Logs and input hashes are retained for 30 days. A failed job never delivers a package. The workflow does not modify repository settings.
