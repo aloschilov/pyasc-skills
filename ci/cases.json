@@ -1,0 +1,7 @@
+{
+  "annotations": ["TypeError", "issubclass() arg 1 must be a class"],
+  "quantize": ["RuntimeError", "'asctile.cast' op from 'f32' to 'i8' is not supported"],
+  "ub": ["RuntimeError", "UB overflow: 253952 bytes are available, 524288 bytes are used."],
+  "loop": ["UnsupportedSyntaxError", "'while' statement is not supported in JIT function"],
+  "asset": null
+}
